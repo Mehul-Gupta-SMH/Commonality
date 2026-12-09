@@ -11,7 +11,7 @@ The next reader has not seen this session. Write what they need to trust the wor
 
 1. **Done.** What changed, in plain words, with the files or tables touched.
 2. **Verified.** What you ran and what it showed: test results, row counts, reconciliation numbers. Give the numbers. If you did not run something, say so; never imply a check you did not do.
-3. **Skipped or not checked.** Each shortcut, with the limit and when to upgrade it (the `shortcut:` comments in the code, collected). Include anything you could not reach (a service, an environment, a permission).
+3. **Skipped or not checked.** Each shortcut taken, with its limit and when to upgrade it. Include anything you could not reach (a service, an environment, a permission).
 4. **Risks.** Data that changed or would change, downstream readers affected, anything hard to undo, and the undo.
 5. **Next.** The next step, if any, and who or what it waits on.
 

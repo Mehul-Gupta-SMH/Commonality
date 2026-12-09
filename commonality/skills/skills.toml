@@ -1,5 +1,4 @@
 # skill = kinds of work item it is installed for; empty = always installed
-ponytail = []
 ticket-to-work-item = []
 handoff-note = []
 backfill-runbook = ["backfill"]
