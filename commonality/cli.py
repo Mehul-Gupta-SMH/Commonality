@@ -9,7 +9,10 @@ from pathlib import Path
 from . import core
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
-HOOK_CMD = "commonality hook"
+HOOK = "commonality hook"
+# Fails closed: a missing install would otherwise make the hook a silent no-op (exit 127 does not block).
+HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { echo "commonality is not installed here, so its rules are '
+            'not enforced: install it, or remove its hooks from .claude/settings.json" >&2; exit 2; }; ' + HOOK)
 
 
 def _violations(root, rules, paths, kind=None):
@@ -94,7 +97,10 @@ def cmd_init():
     settings = json.loads(f.read_text()) if f.exists() else {}
     for event in ("PreToolUse", "PostToolUse"):
         entries = settings.setdefault("hooks", {}).setdefault(event, [])
-        if not any(HOOK_CMD in h["command"] for e in entries for h in e["hooks"]):
+        ours = [h for e in entries for h in e["hooks"] if HOOK in h["command"]]
+        for h in ours:
+            h["command"] = HOOK_CMD  # upgrade older installs in place
+        if not ours:
             entries.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit",
                             "hooks": [{"type": "command", "command": HOOK_CMD}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
@@ -132,6 +138,26 @@ def _rel(root, p):
         return Path(p).as_posix()
 
 
+def _proposed(root, tool, ti):
+    """Yield (path, text) for the file as it would be after this Write/Edit/MultiEdit, if we can tell."""
+    p = ti.get("file_path")
+    if not p:
+        return
+    if tool == "Write":
+        yield p, ti.get("content", "")
+    elif tool in ("Edit", "MultiEdit"):
+        try:
+            text = (Path(root) / p).read_text()
+        except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
+            return
+        for e in ti.get("edits", []) if tool == "MultiEdit" else [ti]:
+            old, new = e.get("old_string"), e.get("new_string")
+            if not old or new is None or old not in text:
+                return  # cannot tell what this would produce; the post-edit check still runs
+            text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
+        yield p, text
+
+
 def _edited_paths(tool_input):
     if "file_path" in tool_input:
         return [tool_input["file_path"]]
@@ -153,6 +179,13 @@ def cmd_hook():
             if problem := core.scope_problem(item, _rel(root, p)):
                 print(f"Edit blocked by the active work item. {problem}", file=sys.stderr)
                 return 2
+        kind = item and item["kind"]
+        rules = core.load_rules(root)
+        blocked = [_fmt(p, r, d) for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}))
+                   for r, d in core.check_text(rules, p, text, kind) if r.severity == "block"]
+        if blocked:
+            print("Edit not applied; it would break a blocking rule:\n" + "\n".join(blocked), file=sys.stderr)
+            return 2
         return 0
     item = core.load_work_item(root)
     found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {})),

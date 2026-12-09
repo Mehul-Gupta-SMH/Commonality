@@ -161,6 +161,51 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("DE-7", msg)
 
+    def pre(self, tool, tool_input):
+        return self.hook({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input})
+
+    def test_pre_edit_refuses_a_write_that_would_break_a_blocking_rule(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        path = str(self.root / "d.sql")
+        code, msg = self.pre("Write", {"file_path": path, "content": BAD_DIM})
+        self.assertEqual(code, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": GOOD_DIM})[0], 0)
+        # a warn-severity violation is not refused here (the post-edit check passes it on as context)
+        self.assertEqual(self.pre("Write", {"file_path": str(self.root / "a.py"), "content": LOOP})[0], 0)
+
+    def test_pre_edit_applies_edit_and_multiedit_to_the_file_before_checking(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        f = self.root / "d.sql"
+        f.write_text(GOOD_DIM)
+        drop = {"file_path": str(f), "old_string": " is_current BOOL", "new_string": " x BOOL"}
+        self.assertEqual(self.pre("Edit", drop)[0], 2)
+        keep = {"file_path": str(f), "old_string": "name", "new_string": "title"}
+        self.assertEqual(self.pre("Edit", keep)[0], 0)  # no 'name' in the file: cannot tell, so allowed
+        multi = {"file_path": str(f), "edits": [
+            {"old_string": "dim_customer", "new_string": "dim_buyer"},
+            {"old_string": "is_current", "new_string": "current_flag"}]}
+        self.assertEqual(self.pre("MultiEdit", multi)[0], 2)
+
+    def test_hook_command_fails_closed_when_commonality_is_not_installed(self):
+        r = subprocess.run(["/bin/sh", "-c", cli.HOOK_CMD], input="{}", capture_output=True, text=True,
+                           env={"PATH": ""})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not installed", r.stderr)
+
+    def test_init_upgrades_an_older_hook_command_in_place(self):
+        f = self.root / ".claude" / "settings.json"
+        f.parent.mkdir()
+        old = {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "commonality hook"}]}
+        f.write_text(json.dumps({"hooks": {"PreToolUse": [old], "PostToolUse": [old]}}))
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        hooks = json.loads(f.read_text())["hooks"]
+        for event in ("PreToolUse", "PostToolUse"):
+            self.assertEqual([h["command"] for e in hooks[event] for h in e["hooks"]], [cli.HOOK_CMD])
+
     def installed(self):
         d = self.root / core.SKILLS_DIR
         return {p.name for p in d.iterdir()} if d.exists() else set()

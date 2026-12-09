@@ -19,7 +19,7 @@ git add .commonality.lock .claude/settings.json
 
 After `init`:
 
-1. **Gate.** A `PreToolUse` hook blocks every edit/write tool call while `.commonality.lock` is missing or doesn't match the installed rules, and tells the agent to run `commonality init`.
+1. **Gate.** A `PreToolUse` hook blocks every edit/write tool call while `.commonality.lock` is missing or doesn't match the installed rules, and tells the agent to run `commonality init`. For `Write`, `Edit` and `MultiEdit` it also works out the file as it would be after the edit and refuses the edit before it lands if that breaks a `block` rule. The hook command fails closed: if `commonality` is not installed where the agent runs, edits are blocked with a message instead of the hook silently doing nothing.
 2. **Check.** A `PostToolUse` hook runs the rules on each edited file. `block` rules stop the agent and show the reason; `warn` rules are passed to it as context.
 3. **Backstop.** CI runs `commonality check` over all tracked files and fails on `block` violations or a stale lock:
 
