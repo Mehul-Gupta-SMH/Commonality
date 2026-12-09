@@ -76,13 +76,17 @@ def lock_problem(root):
     return None
 
 
-def read_work_item(f):
-    """A work item is a TOML file: id, kind (selects rules), optional scope (path globs), notes."""
-    d = tomllib.loads(Path(f).read_text())
+def parse_work_item(text, name="work item"):
+    """A work item is TOML: id, kind (selects rules), optional scope (path globs), notes."""
+    d = tomllib.loads(text)
     for k in ("id", "kind"):
         if not str(d.get(k, "")).strip():
-            raise ValueError(f"{Path(f).name}: work item needs '{k}'")
+            raise ValueError(f"{name}: needs '{k}'")
     return d
+
+
+def read_work_item(f):
+    return parse_work_item(Path(f).read_text(), Path(f).name)
 
 
 def load_work_item(root):

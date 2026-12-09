@@ -159,6 +159,31 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("app.py is outside the scope of work item DE-7", out.getvalue())
         self.assertIn("cannot diff against nope", out.getvalue())
 
+    def test_scope_is_pinned_to_the_base_branch(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "warehouse").mkdir()
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base: DE-7 active")
+        self.git("checkout", "-q", "-b", "work")
+        # the branch widens its own scope and edits outside the original one
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["*"]\n')
+        (self.root / "app.py").write_text("print(1)")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "widen")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+            # dropping the scope entirely is caught the same way
+            self.item('id = "DE-7"\nkind = "backfill"\n')
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+            # a different ticket is a new activation, not a widening
+            self.item('id = "DE-8"\nkind = "backfill"\nscope = ["*"]\n')
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)
+        self.assertIn("pinned to main", out.getvalue())
+        self.assertIn("app.py is outside the scope", out.getvalue())
+
     def hook(self, payload):
         err = io.StringIO()
         with mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(self.root), **payload}))), \
