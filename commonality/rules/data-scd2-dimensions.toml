@@ -1,0 +1,7 @@
+id = "data.scd2-dimensions"
+severity = "block"
+applies_to = ["*.sql"]
+message = "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason."
+# Only files that create a dim_* table are checked.
+when = '(?is)create\s+table\s+(?:if\s+not\s+exists\s+)?[\w."]*dim_'
+require = ['(?i)\beffective_from\b', '(?i)\beffective_to\b', '(?i)\bis_current\b']

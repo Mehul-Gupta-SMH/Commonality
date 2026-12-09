@@ -1,0 +1,86 @@
+"""Load rules, check files, compute the lock hash. Stdlib only (needs Python 3.11+ for tomllib)."""
+import hashlib
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path, PurePath
+
+BUILTIN = Path(__file__).parent / "rules"
+OVERLAY = "commonality.toml"
+LOCK = ".commonality.lock"
+
+
+@dataclass
+class Rule:
+    id: str
+    message: str
+    applies_to: list
+    severity: str = "block"  # "block" fails the check, "warn" only reports
+    when: str = ""  # regex: the rule only applies to files matching it
+    require: tuple = ()  # regexes that must all match
+    forbid: tuple = ()  # regexes that must not match
+
+
+def _overlay(root):
+    f = Path(root) / OVERLAY
+    return tomllib.loads(f.read_text()) if f.exists() else {}
+
+
+def _rule_files(root):
+    files = sorted(BUILTIN.glob("*.toml"))
+    team = _overlay(root).get("rules_dir")
+    if team:
+        files += sorted((Path(root) / team).glob("*.toml"))
+    return files
+
+
+def load_rules(root):
+    rules = {}
+    for f in _rule_files(root):
+        d = tomllib.loads(f.read_text())
+        for k in ("id", "message", "applies_to"):
+            if k not in d:
+                raise ValueError(f"{f.name}: missing '{k}'")
+        if not (d.get("require") or d.get("forbid")):
+            raise ValueError(f"{f.name}: needs 'require' or 'forbid'")
+        if d.get("severity", "block") not in ("block", "warn"):
+            raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
+        rules[d["id"]] = Rule(**{**d, "require": tuple(d.get("require", ())), "forbid": tuple(d.get("forbid", ()))})  # a team rule with the same id replaces the built-in
+    for d in _overlay(root).get("disable", []):
+        if not d.get("reason", "").strip():
+            raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
+        if d["id"] not in rules:
+            raise ValueError(f"{OVERLAY}: unknown rule '{d['id']}'")
+        del rules[d["id"]]
+    return list(rules.values())
+
+
+def lock_hash(root):
+    h = hashlib.sha256()
+    ov = Path(root) / OVERLAY
+    for f in _rule_files(root) + ([ov] if ov.exists() else []):
+        h.update(f.name.encode() + f.read_bytes())
+    return h.hexdigest()
+
+
+def lock_problem(root):
+    """None if the committed lock matches the current rules, else why not."""
+    lock = Path(root) / LOCK
+    if not lock.exists():
+        return f"{LOCK} missing: run `commonality init`"
+    if lock.read_text().strip() != lock_hash(root):
+        return f"{LOCK} is stale (rules changed): run `commonality init`"
+    return None
+
+
+def check_text(rules, path, text):
+    """Yield (rule, detail) for each violation of `text` as file `path`."""
+    for r in rules:
+        if not any(PurePath(path).match(g) for g in r.applies_to):
+            continue
+        if r.when and not re.search(r.when, text):
+            continue
+        if missing := [p for p in r.require if not re.search(p, text)]:
+            yield r, f"{len(missing)} of {len(r.require)} required patterns missing"
+        if any(re.search(p, text) for p in r.forbid):
+            yield r, "forbidden pattern found"
