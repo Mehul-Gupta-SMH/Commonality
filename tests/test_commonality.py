@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -129,6 +130,59 @@ class ProjectTests(unittest.TestCase):
         code, msg = self.hook(outside)
         self.assertEqual(code, 2)
         self.assertIn("DE-7", msg)
+
+    def git(self, *a):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root,
+                       check=True, capture_output=True)
+
+    def test_check_base_fails_on_changed_files_outside_scope(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)  # commonality is already installed on the base branch
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "work")
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        (self.root / "warehouse").mkdir()
+        (self.root / "warehouse" / "a.sql").write_text(SAFE_BACKFILL)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "in scope")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)  # the work-item file itself is exempt
+            (self.root / "app.py").write_text("print(1)")
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "out of scope")
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+            self.assertEqual(self.run_in(cli.cmd_check, []), 0)  # no --base: scope not checked
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "nope"]), 1)
+        self.assertIn("app.py is outside the scope of work item DE-7", out.getvalue())
+        self.assertIn("cannot diff against nope", out.getvalue())
+
+    def test_scope_is_pinned_to_the_base_branch(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "warehouse").mkdir()
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base: DE-7 active")
+        self.git("checkout", "-q", "-b", "work")
+        # the branch widens its own scope and edits outside the original one
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["*"]\n')
+        (self.root / "app.py").write_text("print(1)")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "widen")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+            # dropping the scope entirely is caught the same way
+            self.item('id = "DE-7"\nkind = "backfill"\n')
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+            # a different ticket is a new activation, not a widening
+            self.item('id = "DE-8"\nkind = "backfill"\nscope = ["*"]\n')
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)
+        self.assertIn("pinned to main", out.getvalue())
+        self.assertIn("app.py is outside the scope", out.getvalue())
 
     def hook(self, payload):
         err = io.StringIO()

@@ -26,7 +26,7 @@ After `init`:
 ```yaml
 # .github/workflows/commonality.yml (steps)
 - run: pip install commonality
-- run: commonality check
+- run: commonality check --base origin/${{ github.base_ref }}   # on pull_request; checkout needs fetch-depth: 0
 ```
 
 ## Default rules
@@ -72,7 +72,9 @@ commonality work --clear
 
 - A rule with `kinds = ["backfill"]` applies only while the active item has that kind. Rules without `kinds` always apply (the baseline).
 - With `scope` set, the PreToolUse hook blocks edits to files outside it. Globs use `fnmatch`, so `*` also crosses `/`.
-- Commit `.commonality/work-item.toml` with the change so CI applies the same kind. Scope is enforced by the hook only, not in CI. Because the agent can edit the file, its diff in the pull request is the review point.
+- Commit `.commonality/work-item.toml` with the change so CI applies the same kind.
+- CI enforces scope too: `commonality check --base origin/main` fails if any file changed since the merge base is outside `scope`. The lock and `.commonality/` files are exempt; `.claude/settings.json` is not, so install commonality on the base branch first. Without `--base`, scope is not checked. In GitHub Actions use `actions/checkout` with `fetch-depth: 0`.
+- Scope is pinned to the base branch. If `.commonality/work-item.toml` on `--base` has the same `id`, CI uses that copy: changing its `kind` or `scope` on the branch fails the check, and the diff is judged against the base's scope. To change a scope, merge the change to the base branch first. A different `id` counts as activating a new ticket and is not pinned, so the pin protects only a ticket that was activated on the base branch in an earlier, reviewed change.
 
 ## Team overlay
 

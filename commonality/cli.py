@@ -26,9 +26,30 @@ def _fmt(p, r, detail):
     return f"{p}: [{r.severity}] {r.id}: {r.message} ({detail})"
 
 
-def cmd_check(paths):
+def _changed_files(root, base):
+    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root,
+                         capture_output=True, text=True, check=True).stdout
+    return [p for p in out.split("\n") if p and p != core.LOCK and not p.startswith(".commonality/")]
+
+
+def _base_work_item(root, base):
+    """The work item committed on `base`, or None if there is none (or it is unreadable)."""
+    r = subprocess.run(["git", "show", f"{base}:{core.WORK_ITEM}"], cwd=root, capture_output=True, text=True)
+    try:
+        return core.parse_work_item(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def cmd_check(args):
     root = Path.cwd()
-    paths = paths or subprocess.run(
+    base = None
+    if args[:1] == ["--base"]:
+        if len(args) < 2:
+            print("--base needs a git ref")
+            return 1
+        base, args = args[1], args[2:]
+    paths = args or subprocess.run(
         ["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True
     ).stdout.split()
     failed = False
@@ -36,6 +57,24 @@ def cmd_check(paths):
         print(problem)
         failed = True
     item = core.load_work_item(root)
+    if base and item:
+        pinned = _base_work_item(root, base)
+        if pinned and pinned["id"] == item["id"]:  # same ticket already active on base: base wins
+            if any(pinned.get(k) != item.get(k) for k in ("kind", "scope")):
+                print(f"work item {item['id']}: kind or scope changed on this branch; "
+                      f"it is pinned to {base} (kind={pinned['kind']}, scope={pinned.get('scope', 'any')})")
+                failed = True
+            item = pinned
+        if item.get("scope"):
+            try:
+                changed = _changed_files(root, base)
+            except subprocess.CalledProcessError as e:
+                print(f"cannot diff against {base}: {e.stderr.strip() or e}")
+                return 1
+            for p in changed:
+                if problem := core.scope_problem(item, p):
+                    print(problem)
+                    failed = True
     for p, r, detail in _violations(root, core.load_rules(root), paths, item and item["kind"]):
         print(_fmt(p, r, detail))
         failed |= r.severity == "block"
