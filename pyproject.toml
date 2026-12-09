@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "commonality"
+version = "0.1.0"
+description = "Declarative engineering rules for AI coding agents, enforced by hooks and CI."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+[project.scripts]
+commonality = "commonality.cli:main"
+
+[tool.setuptools]
+packages = ["commonality"]
+
+[tool.setuptools.package-data]
+commonality = ["rules/*.toml"]

@@ -1,0 +1,6 @@
+id = "llm.batch-not-loop"
+severity = "warn"
+applies_to = ["*.py"]
+message = "One LLM call per loop iteration: use the provider's batch API (or concurrency with a limit) when latency allows."
+# A for/while body (deeper-indented lines) that contains a single-request LLM call.
+forbid = ['(?m)^([ \t]*)(?:for|while)\b[^\n]*:\n(?:\1[ \t]+[^\n]*\n|[ \t]*\n)*?\1[ \t]+[^\n]*\b(?:chat\.completions\.create|messages\.create|responses\.create|generate_content)\(']

@@ -1,0 +1,6 @@
+id = "data.backfill-idempotent"
+severity = "warn"
+kinds = ["backfill"]          # only applies while the active work item has kind = "backfill"
+applies_to = ["*.sql"]
+message = "A backfill must be safe to re-run: use MERGE, INSERT ... ON CONFLICT, INSERT OVERWRITE, or DELETE the target range before inserting."
+require = ['(?i)\bmerge\s+into\b|\bon\s+conflict\b|\binsert\s+overwrite\b|\bdelete\s+from\b']

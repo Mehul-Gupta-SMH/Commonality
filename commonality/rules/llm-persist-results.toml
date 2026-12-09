@@ -1,0 +1,7 @@
+id = "llm.persist-results"
+severity = "warn"
+applies_to = ["*.py"]
+message = "LLM results should be persisted as each call returns, keyed so a retry is idempotent, so a crash does not lose paid work."
+# shortcut: file-level heuristic, only checks that some persistence call exists; upgrade to an AST check if it misses too much.
+when = '\b(?:chat\.completions\.create|messages\.create|responses\.create|generate_content)\('
+require = ['(?:\.commit\(|to_sql\(|to_parquet\(|to_csv\(|\.executemany\(|\.execute\(|json\.dump|\.write\(|\.put_item\(|\.insert)']
