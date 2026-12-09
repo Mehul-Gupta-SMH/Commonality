@@ -17,4 +17,4 @@ commonality = "commonality.cli:main"
 packages = ["commonality"]
 
 [tool.setuptools.package-data]
-commonality = ["rules/*.toml"]
+commonality = ["rules/*.toml", "skills/**/*"]

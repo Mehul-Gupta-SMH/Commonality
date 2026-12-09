@@ -73,8 +73,23 @@ commonality work --clear
 - A rule with `kinds = ["backfill"]` applies only while the active item has that kind. Rules without `kinds` always apply (the baseline).
 - With `scope` set, the PreToolUse hook blocks edits to files outside it. Globs use `fnmatch`, so `*` also crosses `/`.
 - Commit `.commonality/work-item.toml` with the change so CI applies the same kind.
-- CI enforces scope too: `commonality check --base origin/main` fails if any file changed since the merge base is outside `scope`. The lock and `.commonality/` files are exempt; `.claude/settings.json` is not, so install commonality on the base branch first. Without `--base`, scope is not checked. In GitHub Actions use `actions/checkout` with `fetch-depth: 0`.
+- CI enforces scope too: `commonality check --base origin/main` fails if any file changed since the merge base is outside `scope`. The lock, `.commonality/` and `.claude/skills/` files are exempt (skills are byte-checked by the lock); `.claude/settings.json` is not, so install commonality on the base branch first. Without `--base`, scope is not checked. In GitHub Actions use `actions/checkout` with `fetch-depth: 0`.
 - Scope is pinned to the base branch. If `.commonality/work-item.toml` on `--base` has the same `id`, CI uses that copy: changing its `kind` or `scope` on the branch fails the check, and the diff is judged against the base's scope. To change a scope, merge the change to the base branch first. A different `id` counts as activating a new ticket and is not pinned, so the pin protects only a ticket that was activated on the base branch in an earlier, reviewed change.
+
+## Skills
+
+Rules enforce; skills guide. Commonality ships a few skills and installs them into `.claude/skills/`, chosen by the active work item's `kind` the same way kind-gated rules are. When a skill and a rule disagree, the rule wins.
+
+| Skill | Installed for | What it covers |
+|---|---|---|
+| `ponytail` | always | Smallest complete change (adapted from [ponytail](https://github.com/dietrichgebert/ponytail), MIT; notice in its folder) |
+| `backfill-runbook` | `backfill` | Window, re-runnable write, dry run, undo, reconciliation |
+| `data-modeling` | `model`, `dimension`, `schema-change` | Grain, fact vs dimension, SCD history, landing/staging/prod and bronze/silver/gold layers |
+
+- `commonality init` installs the always-on skills; `commonality work FILE` swaps in the kind's skills and removes the previous kind's. Skills you wrote yourself are never touched.
+- The lock covers the skill files, and the gate and `commonality check` fail if an installed skill is missing or edited, so the agent cannot quietly rewrite its own instructions.
+- Which skill goes with which kind is `commonality/skills/skills.toml`. Commit `.claude/skills/` with the work item.
+- Codex has no skills folder; its equivalent (a generated block in `AGENTS.md`) is not built yet.
 
 ## Team overlay
 

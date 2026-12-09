@@ -1,0 +1,4 @@
+# skill = kinds of work item it is installed for; empty = always installed
+ponytail = []
+backfill-runbook = ["backfill"]
+data-modeling = ["model", "dimension", "schema-change"]

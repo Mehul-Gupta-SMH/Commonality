@@ -1,12 +1,15 @@
 """Load rules, check files, compute the lock hash. Stdlib only (needs Python 3.11+ for tomllib)."""
 import hashlib
 import re
+import shutil
 import tomllib
 from fnmatch import fnmatch
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 BUILTIN = Path(__file__).parent / "rules"
+SKILLS = Path(__file__).parent / "skills"
+SKILLS_DIR = ".claude/skills"  # where Claude Code reads a repo's skills
 OVERLAY = "commonality.toml"
 LOCK = ".commonality.lock"
 WORK_ITEM = ".commonality/work-item.toml"
@@ -63,6 +66,8 @@ def lock_hash(root):
     ov = Path(root) / OVERLAY
     for f in _rule_files(root) + ([ov] if ov.exists() else []):
         h.update(f.name.encode() + f.read_bytes())
+    for f in sorted(p for p in SKILLS.rglob("*") if p.is_file()):
+        h.update(str(f.relative_to(SKILLS)).encode() + f.read_bytes())
     return h.hexdigest()
 
 
@@ -72,7 +77,36 @@ def lock_problem(root):
     if not lock.exists():
         return f"{LOCK} missing: run `commonality init`"
     if lock.read_text().strip() != lock_hash(root):
-        return f"{LOCK} is stale (rules changed): run `commonality init`"
+        return f"{LOCK} is stale (rules or skills changed): run `commonality init`"
+    return skills_problem(root)
+
+
+def skill_kinds():
+    return tomllib.loads((SKILLS / "skills.toml").read_text())
+
+
+def wanted_skills(kind):
+    return [n for n, kinds in skill_kinds().items() if not kinds or kind in kinds]
+
+
+def install_skills(root, kind):
+    """Copy the skills wanted for `kind` into the repo; remove our other skills. Others are left alone."""
+    want = wanted_skills(kind)
+    for name in skill_kinds():
+        dest = Path(root) / SKILLS_DIR / name
+        shutil.rmtree(dest, ignore_errors=True)
+        if name in want:
+            shutil.copytree(SKILLS / name, dest)
+
+
+def skills_problem(root):
+    """None if every wanted skill is installed unmodified, else why not."""
+    item = load_work_item(root)
+    for name in wanted_skills(item and item["kind"]):
+        for src in sorted((SKILLS / name).rglob("*")):
+            dst = Path(root) / SKILLS_DIR / name / src.relative_to(SKILLS / name)
+            if src.is_file() and (not dst.exists() or dst.read_bytes() != src.read_bytes()):
+                return f"skill '{name}' is missing or modified in {SKILLS_DIR}: run `commonality init`"
     return None
 
 

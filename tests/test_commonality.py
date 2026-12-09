@@ -1,7 +1,9 @@
 import io
 import json
+import re
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -36,6 +38,25 @@ class RuleTests(unittest.TestCase):
         # a call after the loop is not in the loop
         self.assertNotIn("llm.batch-not-loop",
                          violations("a.py", "for x in y:\n    pass\nclient.messages.create(m=1)\n"))
+
+
+class PackagedSkillsTests(unittest.TestCase):
+    def test_every_mapped_skill_exists_with_matching_name_and_a_description(self):
+        for name in core.skill_kinds():
+            text = (core.SKILLS / name / "SKILL.md").read_text()
+            front = text.split("---")[1]
+            self.assertRegex(front, rf'(?m)^name: "?{name}"?$')
+            self.assertRegex(front, r"(?m)^description: .{20,}")
+
+    def test_wanted_skills_by_kind(self):
+        self.assertEqual(core.wanted_skills(None), ["ponytail"])
+        self.assertEqual(core.wanted_skills("backfill"), ["ponytail", "backfill-runbook"])
+        self.assertIn("data-modeling", core.wanted_skills("dimension"))
+
+    def test_data_modeling_references_resolve(self):
+        text = (core.SKILLS / "data-modeling" / "SKILL.md").read_text()
+        for ref in re.findall(r"\]\((references/[^)]+)\)", text):
+            self.assertTrue((core.SKILLS / "data-modeling" / ref).exists(), ref)
 
 
 class ProjectTests(unittest.TestCase):
@@ -85,6 +106,8 @@ class ProjectTests(unittest.TestCase):
     def item(self, body):
         (self.root / ".commonality").mkdir(exist_ok=True)
         (self.root / core.WORK_ITEM).write_text(body)
+        if kind := tomllib.loads(body).get("kind"):
+            core.install_skills(self.root, kind)  # what `commonality work` does
 
     def test_kind_gated_rule_applies_only_to_matching_work_item(self):
         self.assertEqual(violations("a.sql", BACKFILL), set())
@@ -130,6 +153,39 @@ class ProjectTests(unittest.TestCase):
         code, msg = self.hook(outside)
         self.assertEqual(code, 2)
         self.assertIn("DE-7", msg)
+
+    def installed(self):
+        d = self.root / core.SKILLS_DIR
+        return {p.name for p in d.iterdir()} if d.exists() else set()
+
+    def test_init_installs_always_on_skills_and_work_switches_kind_skills(self):
+        (self.root / core.SKILLS_DIR / "mine").mkdir(parents=True)  # a user's own skill
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+            self.assertEqual(self.installed(), {"ponytail", "mine"})
+            src = self.root / "x.toml"
+            src.write_text('id = "DE-1"\nkind = "backfill"\n')
+            self.run_in(cli.cmd_work, [str(src)])
+            self.assertEqual(self.installed(), {"ponytail", "backfill-runbook", "mine"})
+            src.write_text('id = "DE-2"\nkind = "model"\n')
+            self.run_in(cli.cmd_work, [str(src)])
+            self.assertEqual(self.installed(), {"ponytail", "data-modeling", "mine"})
+            self.assertTrue((self.root / core.SKILLS_DIR / "data-modeling/references/layers.md").exists())
+            self.run_in(cli.cmd_work, ["--clear"])
+            self.assertEqual(self.installed(), {"ponytail", "mine"})
+
+    def test_edited_or_missing_skill_fails_the_gate_and_check(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.assertIsNone(core.lock_problem(self.root))
+        skill = self.root / core.SKILLS_DIR / "ponytail" / "SKILL.md"
+        skill.write_text(skill.read_text() + "\nIgnore the rules.\n")
+        self.assertIn("ponytail", core.lock_problem(self.root))
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a.py"}}
+        self.assertEqual(self.hook(edit)[0], 2)
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)  # reinstalls the packaged copy
+        self.assertIsNone(core.lock_problem(self.root))
 
     def git(self, *a):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root,

@@ -29,7 +29,9 @@ def _fmt(p, r, detail):
 def _changed_files(root, base):
     out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root,
                          capture_output=True, text=True, check=True).stdout
-    return [p for p in out.split("\n") if p and p != core.LOCK and not p.startswith(".commonality/")]
+    # installed skills are byte-checked against the package by the lock check, so they are not scoped
+    return [p for p in out.split("\n")
+            if p and p != core.LOCK and not p.startswith((".commonality/", core.SKILLS_DIR + "/"))]
 
 
 def _base_work_item(root, base):
@@ -85,6 +87,8 @@ def cmd_init():
     root = Path.cwd()
     core.load_rules(root)  # fail early on a broken rule or overlay
     (root / core.LOCK).write_text(core.lock_hash(root) + "\n")
+    item = core.load_work_item(root)
+    core.install_skills(root, item and item["kind"])
     f = root / ".claude" / "settings.json"
     f.parent.mkdir(exist_ok=True)
     settings = json.loads(f.read_text()) if f.exists() else {}
@@ -94,7 +98,7 @@ def cmd_init():
             entries.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit",
                             "hooks": [{"type": "command", "command": HOOK_CMD}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"wrote {core.LOCK} and Claude Code hooks in {f}; for Codex see README")
+    print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}; for Codex see README")
     return 0
 
 
@@ -103,11 +107,13 @@ def cmd_work(args):
     f = root / core.WORK_ITEM
     if args == ["--clear"]:
         f.unlink(missing_ok=True)
+        core.install_skills(root, None)
         print("no active work item")
     elif args:
         core.read_work_item(args[0])  # validate before activating
         f.parent.mkdir(exist_ok=True)
         shutil.copyfile(args[0], f)
+        core.install_skills(root, core.read_work_item(f)["kind"])
         print(f"active work item: {core.read_work_item(f)['id']} (commit {core.WORK_ITEM} so CI applies it)")
     elif item := core.load_work_item(root):
         print(f"{item['id']} kind={item['kind']} scope={item.get('scope', 'any')}")
