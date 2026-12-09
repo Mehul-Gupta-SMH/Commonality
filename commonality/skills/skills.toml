@@ -1,4 +1,10 @@
 # skill = kinds of work item it is installed for; empty = always installed
 ponytail = []
+ticket-to-work-item = []
+handoff-note = []
 backfill-runbook = ["backfill"]
 data-modeling = ["model", "dimension", "schema-change"]
+schema-change = ["schema-change"]
+sql-review = ["model", "dimension", "schema-change", "backfill", "pipeline"]
+data-quality-tests = ["model", "dimension", "schema-change", "pipeline"]
+llm-batch-pipeline = ["llm-pipeline"]

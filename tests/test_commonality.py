@@ -40,6 +40,9 @@ class RuleTests(unittest.TestCase):
                          violations("a.py", "for x in y:\n    pass\nclient.messages.create(m=1)\n"))
 
 
+ALWAYS = {"ponytail", "ticket-to-work-item", "handoff-note"}
+
+
 class PackagedSkillsTests(unittest.TestCase):
     def test_every_mapped_skill_exists_with_matching_name_and_a_description(self):
         for name in core.skill_kinds():
@@ -49,9 +52,13 @@ class PackagedSkillsTests(unittest.TestCase):
             self.assertRegex(front, r"(?m)^description: .{20,}")
 
     def test_wanted_skills_by_kind(self):
-        self.assertEqual(core.wanted_skills(None), ["ponytail"])
-        self.assertEqual(core.wanted_skills("backfill"), ["ponytail", "backfill-runbook"])
-        self.assertIn("data-modeling", core.wanted_skills("dimension"))
+        self.assertEqual(set(core.wanted_skills(None)), ALWAYS)
+        self.assertEqual(set(core.wanted_skills("backfill")), ALWAYS | {"backfill-runbook", "sql-review"})
+        self.assertEqual(set(core.wanted_skills("dimension")),
+                         ALWAYS | {"data-modeling", "sql-review", "data-quality-tests"})
+        self.assertEqual(set(core.wanted_skills("llm-pipeline")), ALWAYS | {"llm-batch-pipeline"})
+        self.assertEqual(set(core.wanted_skills("schema-change")),
+                         ALWAYS | {"schema-change", "data-modeling", "sql-review", "data-quality-tests"})
 
     def test_data_modeling_references_resolve(self):
         text = (core.SKILLS / "data-modeling" / "SKILL.md").read_text()
@@ -162,17 +169,17 @@ class ProjectTests(unittest.TestCase):
         (self.root / core.SKILLS_DIR / "mine").mkdir(parents=True)  # a user's own skill
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)
-            self.assertEqual(self.installed(), {"ponytail", "mine"})
+            self.assertEqual(self.installed(), ALWAYS | {"mine"})
             src = self.root / "x.toml"
             src.write_text('id = "DE-1"\nkind = "backfill"\n')
             self.run_in(cli.cmd_work, [str(src)])
-            self.assertEqual(self.installed(), {"ponytail", "backfill-runbook", "mine"})
+            self.assertEqual(self.installed(), ALWAYS | {"backfill-runbook", "sql-review", "mine"})
             src.write_text('id = "DE-2"\nkind = "model"\n')
             self.run_in(cli.cmd_work, [str(src)])
-            self.assertEqual(self.installed(), {"ponytail", "data-modeling", "mine"})
+            self.assertEqual(self.installed(), ALWAYS | {"data-modeling", "sql-review", "data-quality-tests", "mine"})
             self.assertTrue((self.root / core.SKILLS_DIR / "data-modeling/references/layers.md").exists())
             self.run_in(cli.cmd_work, ["--clear"])
-            self.assertEqual(self.installed(), {"ponytail", "mine"})
+            self.assertEqual(self.installed(), ALWAYS | {"mine"})
 
     def test_edited_or_missing_skill_fails_the_gate_and_check(self):
         with redirect_stdout(io.StringIO()):

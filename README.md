@@ -83,8 +83,14 @@ Rules enforce; skills guide. Commonality ships a few skills and installs them in
 | Skill | Installed for | What it covers |
 |---|---|---|
 | `ponytail` | always | Smallest complete change (adapted from [ponytail](https://github.com/dietrichgebert/ponytail), MIT; notice in its folder) |
+| `ticket-to-work-item` | always | Turn a ticket (Azure DevOps, Jira) into a work-item file with kind, scope and notes |
+| `handoff-note` | always | What changed, what was verified, what was skipped, risks, next step |
 | `backfill-runbook` | `backfill` | Window, re-runnable write, dry run, undo, reconciliation |
 | `data-modeling` | `model`, `dimension`, `schema-change` | Grain, fact vs dimension, SCD history, landing/staging/prod and bronze/silver/gold layers |
+| `schema-change` | `schema-change` | Find readers, expand-migrate-contract, deprecate instead of break |
+| `sql-review` | `model`, `dimension`, `schema-change`, `backfill`, `pipeline` | Join fan-out, NULLs, time handling, partition pruning |
+| `data-quality-tests` | `model`, `dimension`, `schema-change`, `pipeline` | Grain, keys, integrity, freshness; what blocks vs alerts |
+| `llm-batch-pipeline` | `llm-pipeline` | Batching, idempotent keys, persistence, spend cap, validation |
 
 - `commonality init` installs the always-on skills; `commonality work FILE` swaps in the kind's skills and removes the previous kind's. Skills you wrote yourself are never touched.
 - The lock covers the skill files, and the gate and `commonality check` fail if an installed skill is missing or edited, so the agent cannot quietly rewrite its own instructions.
