@@ -2,12 +2,14 @@
 import hashlib
 import re
 import tomllib
+from fnmatch import fnmatch
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 BUILTIN = Path(__file__).parent / "rules"
 OVERLAY = "commonality.toml"
 LOCK = ".commonality.lock"
+WORK_ITEM = ".commonality/work-item.toml"
 
 
 @dataclass
@@ -19,6 +21,7 @@ class Rule:
     when: str = ""  # regex: the rule only applies to files matching it
     require: tuple = ()  # regexes that must all match
     forbid: tuple = ()  # regexes that must not match
+    kinds: tuple = ()  # work-item kinds this rule applies to; empty = always
 
 
 def _overlay(root):
@@ -45,7 +48,7 @@ def load_rules(root):
             raise ValueError(f"{f.name}: needs 'require' or 'forbid'")
         if d.get("severity", "block") not in ("block", "warn"):
             raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
-        rules[d["id"]] = Rule(**{**d, "require": tuple(d.get("require", ())), "forbid": tuple(d.get("forbid", ()))})  # a team rule with the same id replaces the built-in
+        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds")}})  # a team rule with the same id replaces the built-in
     for d in _overlay(root).get("disable", []):
         if not d.get("reason", "").strip():
             raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
@@ -73,9 +76,34 @@ def lock_problem(root):
     return None
 
 
-def check_text(rules, path, text):
-    """Yield (rule, detail) for each violation of `text` as file `path`."""
+def read_work_item(f):
+    """A work item is a TOML file: id, kind (selects rules), optional scope (path globs), notes."""
+    d = tomllib.loads(Path(f).read_text())
+    for k in ("id", "kind"):
+        if not str(d.get(k, "")).strip():
+            raise ValueError(f"{Path(f).name}: work item needs '{k}'")
+    return d
+
+
+def load_work_item(root):
+    """The active work item, or None."""
+    f = Path(root) / WORK_ITEM
+    return read_work_item(f) if f.exists() else None
+
+
+def scope_problem(item, path):
+    """None if `path` (relative to the repo) is inside the item's scope, else why not."""
+    scope = (item or {}).get("scope")
+    if scope and not any(fnmatch(path, g) for g in scope):
+        return f"{path} is outside the scope of work item {item['id']} ({', '.join(scope)})"
+    return None
+
+
+def check_text(rules, path, text, kind=None):
+    """Yield (rule, detail) for each violation of `text` as file `path`, under work-item `kind`."""
     for r in rules:
+        if r.kinds and kind not in r.kinds:
+            continue
         if not any(PurePath(path).match(g) for g in r.applies_to):
             continue
         if r.when and not re.search(r.when, text):

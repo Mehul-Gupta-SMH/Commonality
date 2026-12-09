@@ -14,8 +14,12 @@ LOOP = "for t in texts:\n    r = client.chat.completions.create(model='m', messa
 BATCH = "client.batches.create(input_file_id=f)\n"
 
 
-def violations(path, text, root="."):
-    return {r.id for r, _ in core.check_text(core.load_rules(root), path, text)}
+BACKFILL = "INSERT INTO fact_sales SELECT * FROM staging;"
+SAFE_BACKFILL = "DELETE FROM fact_sales WHERE d = '2026-01-01'; " + BACKFILL
+
+
+def violations(path, text, root=".", kind=None):
+    return {r.id for r, _ in core.check_text(core.load_rules(root), path, text, kind)}
 
 
 class RuleTests(unittest.TestCase):
@@ -76,6 +80,55 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(len(settings["hooks"]["PreToolUse"]), 1)
         (self.root / "commonality.toml").write_text("")
         self.assertIn("stale", core.lock_problem(self.root))
+
+    def item(self, body):
+        (self.root / ".commonality").mkdir(exist_ok=True)
+        (self.root / core.WORK_ITEM).write_text(body)
+
+    def test_kind_gated_rule_applies_only_to_matching_work_item(self):
+        self.assertEqual(violations("a.sql", BACKFILL), set())
+        self.assertEqual(violations("a.sql", BACKFILL, kind="feature"), set())
+        self.assertEqual(violations("a.sql", BACKFILL, kind="backfill"), {"data.backfill-idempotent"})
+        self.assertEqual(violations("a.sql", SAFE_BACKFILL, kind="backfill"), set())
+        self.assertIn("data.scd2-dimensions", violations("a.sql", BAD_DIM, kind="backfill"))  # baseline still on
+
+    def test_work_item_needs_id_and_kind(self):
+        self.item('id = "DE-1"\n')
+        with self.assertRaises(ValueError):
+            core.load_work_item(self.root)
+        self.assertIsNone(core.load_work_item(self.tmp.name + "/nowhere"))
+
+    def test_work_command_activates_shows_and_clears(self):
+        src = self.root / "DE-7.toml"
+        src.write_text('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        with redirect_stdout(io.StringIO()) as out:
+            self.run_in(cli.cmd_work, [str(src)])
+            self.run_in(cli.cmd_work, [])
+        self.assertIn("kind=backfill", out.getvalue())
+        self.assertEqual(core.load_work_item(self.root)["id"], "DE-7")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_work, ["--clear"])
+        self.assertIsNone(core.load_work_item(self.root))
+
+    def test_check_applies_active_work_item_kind(self):
+        (self.root / "a.sql").write_text(BACKFILL)
+        self.item('id = "DE-7"\nkind = "backfill"\n')
+        with redirect_stdout(io.StringIO()) as out:
+            self.run_in(cli.cmd_init)
+            self.run_in(cli.cmd_check, ["a.sql"])
+        self.assertIn("data.backfill-idempotent", out.getvalue())
+
+    def test_scope_blocks_edits_outside_the_work_item(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        pre = {"hook_event_name": "PreToolUse", "tool_name": "Write"}
+        inside = {**pre, "tool_input": {"file_path": str(self.root / "warehouse/sql/a.sql")}}
+        outside = {**pre, "tool_input": {"file_path": str(self.root / "app/main.py")}}
+        self.assertEqual(self.hook(inside)[0], 0)
+        code, msg = self.hook(outside)
+        self.assertEqual(code, 2)
+        self.assertIn("DE-7", msg)
 
     def hook(self, payload):
         err = io.StringIO()

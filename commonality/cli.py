@@ -1,6 +1,7 @@
-"""commonality init | check [paths] | hook (called by the agent harness)."""
+"""commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness)."""
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,13 +12,13 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 HOOK_CMD = "commonality hook"
 
 
-def _violations(root, rules, paths):
+def _violations(root, rules, paths, kind=None):
     for p in paths:
         try:
             text = (Path(root) / p).read_text()
         except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
             continue
-        for rule, detail in core.check_text(rules, p, text):
+        for rule, detail in core.check_text(rules, p, text, kind):
             yield p, rule, detail
 
 
@@ -34,7 +35,8 @@ def cmd_check(paths):
     if problem := core.lock_problem(root):
         print(problem)
         failed = True
-    for p, r, detail in _violations(root, core.load_rules(root), paths):
+    item = core.load_work_item(root)
+    for p, r, detail in _violations(root, core.load_rules(root), paths, item and item["kind"]):
         print(_fmt(p, r, detail))
         failed |= r.severity == "block"
     return 1 if failed else 0
@@ -57,6 +59,34 @@ def cmd_init():
     return 0
 
 
+def cmd_work(args):
+    root = Path.cwd()
+    f = root / core.WORK_ITEM
+    if args == ["--clear"]:
+        f.unlink(missing_ok=True)
+        print("no active work item")
+    elif args:
+        core.read_work_item(args[0])  # validate before activating
+        f.parent.mkdir(exist_ok=True)
+        shutil.copyfile(args[0], f)
+        print(f"active work item: {core.read_work_item(f)['id']} (commit {core.WORK_ITEM} so CI applies it)")
+    elif item := core.load_work_item(root):
+        print(f"{item['id']} kind={item['kind']} scope={item.get('scope', 'any')}")
+    else:
+        print("no active work item")
+    return 0
+
+
+def _rel(root, p):
+    """`p` relative to the repo root when it is an absolute path inside it."""
+    if not Path(p).is_absolute():
+        return Path(p).as_posix()
+    try:
+        return Path(p).resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return Path(p).as_posix()
+
+
 def _edited_paths(tool_input):
     if "file_path" in tool_input:
         return [tool_input["file_path"]]
@@ -73,8 +103,15 @@ def cmd_hook():
         if problem := core.lock_problem(root):
             print(f"Edits are blocked until the rules are installed. {problem}", file=sys.stderr)
             return 2
+        item = core.load_work_item(root)
+        for p in _edited_paths(payload.get("tool_input", {})):
+            if problem := core.scope_problem(item, _rel(root, p)):
+                print(f"Edit blocked by the active work item. {problem}", file=sys.stderr)
+                return 2
         return 0
-    found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {}))))
+    item = core.load_work_item(root)
+    found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {})),
+                             item and item["kind"]))
     if not found:
         return 0
     lines = [_fmt(*v) for v in found]
@@ -92,6 +129,8 @@ def main(argv=None):
         return cmd_init()
     if a[:1] == ["check"]:
         return cmd_check(a[1:])
+    if a[:1] == ["work"]:
+        return cmd_work(a[1:])
     if a[:1] == ["hook"]:
         return cmd_hook()
     print(__doc__)

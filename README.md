@@ -35,6 +35,7 @@ After `init`:
 |---|---|---|
 | `data.scd2-dimensions` | block | A `dim_*` table must have `effective_from`, `effective_to` and `is_current` (SCD Type 2) |
 | `llm.batch-not-loop` | warn | No single-request LLM call inside a `for`/`while` body; use a batch API or bounded concurrency |
+| `data.backfill-idempotent` | warn | Only for `kind = "backfill"` work items: SQL must be re-runnable (MERGE, ON CONFLICT, INSERT OVERWRITE or DELETE first) |
 | `llm.persist-results` | warn | Files that call an LLM must persist results somewhere, so a crash doesn't lose paid work |
 
 ## Writing a rule
@@ -50,6 +51,28 @@ forbid = []                                                  # none may match
 ```
 
 A rule needs `id`, `message`, `applies_to`, and at least one of `require`/`forbid`.
+
+## Work items
+
+A data-engineering ticket becomes a small TOML file; the active one decides which rules apply and what the agent may touch.
+
+```toml
+# DE-142.toml
+id = "DE-142"
+kind = "backfill"                  # selects rules that list this kind
+scope = ["warehouse/*"]            # optional: edits outside these globs are blocked
+notes = "Re-load fact_sales for 2026-01; must be re-runnable"
+```
+
+```bash
+commonality work DE-142.toml       # activate: copies it to .commonality/work-item.toml
+commonality work                   # show the active item
+commonality work --clear
+```
+
+- A rule with `kinds = ["backfill"]` applies only while the active item has that kind. Rules without `kinds` always apply (the baseline).
+- With `scope` set, the PreToolUse hook blocks edits to files outside it. Globs use `fnmatch`, so `*` also crosses `/`.
+- Commit `.commonality/work-item.toml` with the change so CI applies the same kind. Scope is enforced by the hook only, not in CI. Because the agent can edit the file, its diff in the pull request is the review point.
 
 ## Team overlay
 
