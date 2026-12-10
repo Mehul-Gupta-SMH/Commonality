@@ -19,6 +19,7 @@ Rules and skills are chosen by the active work item. Without one, only the basel
 | `dimension` | New or changed dimension tables (history, keys) |
 | `schema-change` | Columns or tables other readers depend on |
 | `pipeline` | Other data pipeline or SQL transformation changes |
+| `orchestration` | Airflow DAGs, Temporal workflows and other scheduling or orchestration code |
 | `llm-pipeline` | Anything that calls an LLM over data |
 
 If two fit, take the riskier one. If none fit, use the closest and say so in `notes`.

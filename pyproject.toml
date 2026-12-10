@@ -5,10 +5,24 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "commonality"
 version = "0.1.0"
-description = "Declarative engineering rules for AI coding agents, enforced by hooks and CI."
+description = "Engineering rules for AI coding agents, enforced by hooks and CI. Work items pick the rules and skills; built for data engineering and LLM pipelines."
+keywords = ["ai-agents", "coding-agents", "claude-code", "codex", "guardrails", "hooks", "policy-as-code", "data-engineering", "llm"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+
+[project.urls]
+Homepage = "https://github.com/Mehul-Gupta-SMH/Commonality"
+Issues = "https://github.com/Mehul-Gupta-SMH/Commonality/issues"
 
 [project.scripts]
 commonality = "commonality.cli:main"

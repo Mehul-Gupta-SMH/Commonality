@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="commonality: engineering rules for AI coding agents, enforced, not suggested" width="100%">
+</p>
+
 # Commonality
 
 *The wiki says dimension tables keep history. The agent never read the wiki.*
@@ -63,6 +67,8 @@ This repo's own [workflow](.github/workflows/commonality.yml) is a working examp
 |---|---|---|
 | `data.scd2-dimensions` | block | A `dim_*` table has `effective_from`, `effective_to` and `is_current` (SCD Type 2) |
 | `data.backfill-idempotent` | warn | Only for `backfill` work items: SQL is re-runnable (`MERGE`, `ON CONFLICT`, `INSERT OVERWRITE`, or `DELETE` first) |
+| `orchestration.airflow-no-toplevel-now` | warn | An Airflow DAG file has no dynamic `start_date` and no clock read at parse time; read the run's data interval inside tasks |
+| `orchestration.temporal-deterministic` | warn | A Python `@workflow.defn` class does not call the clock, random, uuid, the network or a blocking sleep; those belong in activities |
 | `llm.batch-not-loop` | warn | No single-request LLM call inside a `for` / `while` body; batch or bound the concurrency |
 | `llm.persist-results` | warn | A file that calls an LLM persists the results somewhere, so a crash does not lose paid work |
 
@@ -117,6 +123,7 @@ Rules enforce. Skills guide. Commonality installs skills into `.claude/skills/`,
 | `schema-change` | `schema-change` | Find the readers, expand-migrate-contract, deprecate instead of break |
 | `sql-review` | `model`, `dimension`, `schema-change`, `backfill`, `pipeline` | Join fan-out, NULLs, time handling, partition pruning |
 | `data-quality-tests` | `model`, `dimension`, `schema-change`, `pipeline` | Grain, keys, integrity, freshness; what blocks and what alerts |
+| `orchestration` | `orchestration` | Airflow or Temporal: which to use, re-run safety, timeouts and retries, backfills, DAG and workflow tests |
 | `llm-batch-pipeline` | `llm-pipeline` | Batching, idempotent keys, persistence, spend cap, validation |
 
 The lock covers every installed skill. If one is missing or edited, the gate and `commonality check` fail. The agent cannot quietly rewrite its own instructions.
@@ -181,7 +188,7 @@ Said plainly, because a guardrail you over-trust is worse than none.
 
 - **A shell command skips the edit hooks.** In a live run the agent wrote a rule-breaking table with a `cat > file <<EOF` and no hook fired. `commonality check` caught it in CI. Without CI, nothing would have.
 - **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (`apply_patch`, an edit whose old text cannot be matched) are checked only after.
-- **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. Tighten the rule, or add an AST check where a false negative hurts.
+- **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. The Temporal rule covers Python workflow classes only, not other SDKs or helper modules. Tighten a rule, or add an AST check, where a false negative hurts.
 - **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
 - **Tested live with Claude Code only**, in short sessions with a small model. The Codex config below is written from the documented format and has not run against a live Codex session. Other agents get CI only.

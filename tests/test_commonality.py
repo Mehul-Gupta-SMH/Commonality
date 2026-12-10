@@ -21,6 +21,26 @@ BACKFILL = "INSERT INTO fact_sales SELECT * FROM staging;"
 SAFE_BACKFILL = "DELETE FROM fact_sales WHERE d = '2026-01-01'; " + BACKFILL
 
 
+AIRFLOW_BAD_ARG = (
+    "from airflow import DAG\nfrom datetime import datetime\n"
+    "with DAG(\n    dag_id='x',\n    start_date=datetime.now(),\n) as dag:\n    pass\n")
+AIRFLOW_BAD_TOP = "from airflow import DAG\nfrom datetime import datetime\nrun_day = datetime.utcnow()\n"
+AIRFLOW_OK = (
+    "from airflow import DAG\nfrom datetime import datetime\n"
+    "with DAG(dag_id='x', start_date=datetime(2026, 1, 1)) as dag:\n    pass\n\n"
+    "def task(**ctx):\n    stamp = datetime.now()\n    return ctx['ds']\n")
+NOT_AIRFLOW = "from datetime import datetime\nstarted = datetime.now()\n"
+TEMPORAL_BAD = (
+    "from temporalio import workflow\nfrom datetime import datetime\n\n"
+    "@workflow.defn\nclass Load:\n    @workflow.run\n    async def run(self, day: str) -> str:\n"
+    "        stamp = datetime.now()\n        return day\n")
+TEMPORAL_OK = (
+    "from temporalio import workflow, activity\nfrom datetime import datetime\nimport requests\n\n"
+    "@workflow.defn\nclass Load:\n    @workflow.run\n    async def run(self, day: str) -> str:\n"
+    "        return workflow.now().isoformat()\n\n"
+    "@activity.defn\nasync def fetch(url: str) -> str:\n    return requests.get(url).text\n")
+
+
 def violations(path, text, root=".", kind=None):
     return {r.id for r, _ in core.check_text(core.load_rules(root), path, text, kind)}
 
@@ -43,6 +63,18 @@ class RuleTests(unittest.TestCase):
 ALWAYS = {"ticket-to-work-item", "handoff-note"}
 
 
+class OrchestrationRuleTests(unittest.TestCase):
+    def test_airflow_clock_at_parse_time(self):
+        self.assertEqual(violations("dag.py", AIRFLOW_BAD_ARG), {"orchestration.airflow-no-toplevel-now"})
+        self.assertEqual(violations("dag.py", AIRFLOW_BAD_TOP), {"orchestration.airflow-no-toplevel-now"})
+        self.assertEqual(violations("dag.py", AIRFLOW_OK), set())  # now() inside a task is not parse time
+        self.assertEqual(violations("job.py", NOT_AIRFLOW), set())  # only files that import airflow
+
+    def test_temporal_nondeterminism_only_inside_the_workflow_class(self):
+        self.assertEqual(violations("wf.py", TEMPORAL_BAD), {"orchestration.temporal-deterministic"})
+        self.assertEqual(violations("wf.py", TEMPORAL_OK), set())  # activity may call the network
+
+
 class PackagedSkillsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -59,13 +91,15 @@ class PackagedSkillsTests(unittest.TestCase):
         self.assertEqual(w("backfill"), ALWAYS | {"backfill-runbook", "sql-review"})
         self.assertEqual(w("dimension"), ALWAYS | {"data-modeling", "sql-review", "data-quality-tests"})
         self.assertEqual(w("llm-pipeline"), ALWAYS | {"llm-batch-pipeline"})
+        self.assertEqual(w("orchestration"), ALWAYS | {"orchestration"})
         self.assertEqual(w("schema-change"),
                          ALWAYS | {"schema-change", "data-modeling", "sql-review", "data-quality-tests"})
 
-    def test_data_modeling_references_resolve(self):
-        text = (core.SKILLS / "data-modeling" / "SKILL.md").read_text()
-        for ref in re.findall(r"\]\((references/[^)]+)\)", text):
-            self.assertTrue((core.SKILLS / "data-modeling" / ref).exists(), ref)
+    def test_skill_references_resolve(self):
+        for name in core.skill_kinds_builtin():
+            text = (core.SKILLS / name / "SKILL.md").read_text()
+            for ref in re.findall(r"\]\((references/[^)]+)\)", text):
+                self.assertTrue((core.SKILLS / name / ref).exists(), f"{name}: {ref}")
 
 
 class ProjectTests(unittest.TestCase):
