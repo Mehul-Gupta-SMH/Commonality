@@ -117,6 +117,7 @@ Rules enforce. Skills guide. Commonality installs skills into `.claude/skills/`,
 | Skill | Installed for | What it covers |
 |---|---|---|
 | `ticket-to-work-item` | always | Turn a ticket (Azure DevOps, Jira) into a work-item file: kind, scope, notes |
+| `update-ticket` | always | Post progress and move status on the active ticket (Jira, Azure DevOps): only that ticket, factual, never closes it unasked |
 | `handoff-note` | always | What changed, what was verified, what was skipped, risks, next step |
 | `backfill-runbook` | `backfill` | Window, re-runnable write, dry run, undo, reconciliation |
 | `data-modeling` | `model`, `dimension`, `schema-change` | Grain, fact vs dimension, SCD history, landing / staging / prod and bronze / silver / gold |

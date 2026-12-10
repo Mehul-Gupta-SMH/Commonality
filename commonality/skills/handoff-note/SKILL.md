@@ -15,6 +15,8 @@ The next reader has not seen this session. Write what they need to trust the wor
 4. **Risks.** Data that changed or would change, downstream readers affected, anything hard to undo, and the undo.
 5. **Next.** The next step, if any, and who or what it waits on.
 
+If the work came from a ticket, post the same note there in brief with the `update-ticket` skill.
+
 ## Style
 
 - Short and specific: numbers, names, dates. No history of how you got there.

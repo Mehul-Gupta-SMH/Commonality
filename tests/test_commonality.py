@@ -60,7 +60,7 @@ class RuleTests(unittest.TestCase):
                          violations("a.py", "for x in y:\n    pass\nclient.messages.create(m=1)\n"))
 
 
-ALWAYS = {"ticket-to-work-item", "handoff-note"}
+ALWAYS = {"ticket-to-work-item", "handoff-note", "update-ticket"}
 
 
 class OrchestrationRuleTests(unittest.TestCase):
