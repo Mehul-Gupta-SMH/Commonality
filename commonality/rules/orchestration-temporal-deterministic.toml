@@ -1,0 +1,6 @@
+id = "orchestration.temporal-deterministic"
+severity = "warn"
+applies_to = ["*.py"]
+message = "Temporal workflow code calls something non-deterministic (clock, random, uuid, network, blocking sleep): workflow code is replayed, so move it into an activity or use the SDK's workflow time, random and uuid helpers."
+# shortcut: Python SDK only, and only inside a @workflow.defn class body; other SDKs and helper modules are not checked. Upgrade to an AST check if it misses too much.
+forbid = ['(?m)^@workflow\.defn[^\n]*\nclass [^\n]*:\n(?:[ \t]+[^\n]*\n|[ \t]*\n)*?[ \t]+[^\n]*\b(?:datetime\.(?:now|utcnow|today)|date\.today|time\.(?:time|sleep)|random\.\w+|uuid\.uuid[14]|requests\.\w+|httpx\.\w+|urllib\.request\.\w+)\(']
