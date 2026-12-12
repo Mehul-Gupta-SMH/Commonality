@@ -318,6 +318,71 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)  # reinstalls the packaged copy
         self.assertIsNone(core.lock_problem(self.root))
 
+    def bash(self, event):
+        return self.hook({"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": "x"}})
+
+    def shell_repo(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def test_shell_command_that_writes_a_rule_breaking_file_is_caught_after(self):
+        self.shell_repo()
+        (self.root / "old.sql").write_text(BAD_DIM)  # already violating before the command
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # a command that changed nothing is not blamed
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)  # what `cat > new.sql <<EOF` would do
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("new.sql", msg)
+        self.assertIn("data.scd2-dimensions", msg)
+        self.assertIn("already written", msg)
+        self.assertNotIn("old.sql", msg)
+
+    def test_shell_command_is_checked_against_the_work_item_scope(self):
+        self.shell_repo()
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "warehouse").mkdir()
+        (self.root / "warehouse" / "ok.sql").write_text(SAFE_BACKFILL)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # inside scope; skills and work item are exempt
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "app.py").write_text("print(1)")
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("app.py is outside the scope", msg)
+
+    def test_shell_command_that_commits_its_change_is_still_seen(self):
+        self.shell_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "sneaky")  # the file is clean in git status afterwards
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("new.sql", msg)
+
+    def test_shell_hook_never_blocks_before_and_needs_a_git_repo(self):
+        self.assertEqual(self.bash("PreToolUse")[0], 0)  # no lock, no git: still allowed (init must run)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)
+        self.shell_repo()
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # no snapshot from a Pre: nothing to compare
+
+    def test_init_matcher_includes_bash_and_upgrades_older_installs(self):
+        f = self.root / ".claude" / "settings.json"
+        f.parent.mkdir()
+        old = {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "commonality hook"}]}
+        f.write_text(json.dumps({"hooks": {"PreToolUse": [old], "PostToolUse": [old]}}))
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        for event, entries in json.loads(f.read_text())["hooks"].items():
+            self.assertEqual([e["matcher"] for e in entries], [cli.MATCHER])
+        self.assertIn("Bash", cli.MATCHER)
+
     def git(self, *a):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root,
                        check=True, capture_output=True)

@@ -34,7 +34,7 @@ The agent reads that, tells you which rule fired, and offers the two ways out: a
 Three layers, one rule set.
 
 1. **Gate.** A `PreToolUse` hook blocks edits until the rules are installed and current. It also works out the file as it would be after a `Write`, `Edit` or `MultiEdit`, and refuses the edit if it breaks a `block` rule. If `commonality` is missing where the agent runs, the hook blocks with an install message. It does not quietly do nothing.
-2. **Check.** A `PostToolUse` hook runs the rules on what was edited. `block` rules stop the agent. `warn` rules are handed to it as context.
+2. **Check.** A `PostToolUse` hook runs the rules on what was edited. `block` rules stop the agent. `warn` rules are handed to it as context. A shell command can write any file without the edit hooks seeing it, so a `Bash` hook pair records which files git sees as changed before the command and checks the ones it touched afterwards, against the rules and the work item's scope. It does not parse the command.
 3. **Backstop.** `commonality check` in CI runs every rule over the repo and fails on a violation, a stale lock, a tampered skill, or a change outside the work item's scope.
 
 Hooks are a guardrail. CI is the wall. Keep both.
@@ -187,8 +187,8 @@ Every exception is auditable: disabling a rule without a written reason is an er
 
 Said plainly, because a guardrail you over-trust is worse than none.
 
-- **A shell command skips the edit hooks.** In a live run the agent wrote a rule-breaking table with a `cat > file <<EOF` and no hook fired. `commonality check` caught it in CI. Without CI, nothing would have.
-- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (`apply_patch`, an edit whose old text cannot be matched) are checked only after.
+- **A shell command is checked after it runs, not before.** The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). The file is already written by then. It needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
+- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, `apply_patch`, an edit whose old text cannot be matched) are checked only after.
 - **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. The Temporal rule covers Python workflow classes only, not other SDKs or helper modules. Tighten a rule, or add an AST check, where a false negative hurts.
 - **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.

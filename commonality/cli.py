@@ -1,4 +1,5 @@
 """commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness)."""
+import hashlib
 import json
 import re
 import shutil
@@ -9,6 +10,7 @@ from pathlib import Path
 from . import core
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
+MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
 HOOK = "commonality hook"
 # Fails closed: a missing install would otherwise make the hook a silent no-op (exit 127 does not block).
 HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { echo "commonality is not installed here, so its rules are '
@@ -29,12 +31,15 @@ def _fmt(p, r, detail):
     return f"{p}: [{r.severity}] {r.id}: {r.message} ({detail})"
 
 
+def _scoped(p):
+    """False for files commonality itself writes: the lock, the work item, installed skills (byte-checked by the lock)."""
+    return p != core.LOCK and not p.startswith((".commonality/", core.SKILLS_DIR + "/"))
+
+
 def _changed_files(root, base):
     out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root,
                          capture_output=True, text=True, check=True).stdout
-    # installed skills are byte-checked against the package by the lock check, so they are not scoped
-    return [p for p in out.split("\n")
-            if p and p != core.LOCK and not p.startswith((".commonality/", core.SKILLS_DIR + "/"))]
+    return [p for p in out.split("\n") if p and _scoped(p)]
 
 
 def _base_work_item(root, base):
@@ -97,12 +102,11 @@ def cmd_init():
     settings = json.loads(f.read_text()) if f.exists() else {}
     for event in ("PreToolUse", "PostToolUse"):
         entries = settings.setdefault("hooks", {}).setdefault(event, [])
-        ours = [h for e in entries for h in e["hooks"] if HOOK in h["command"]]
-        for h in ours:
-            h["command"] = HOOK_CMD  # upgrade older installs in place
+        ours = [(e, h) for e in entries for h in e["hooks"] if HOOK in h["command"]]
+        for e, h in ours:  # upgrade older installs in place
+            h["command"], e["matcher"] = HOOK_CMD, MATCHER
         if not ours:
-            entries.append({"matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                            "hooks": [{"type": "command", "command": HOOK_CMD}]})
+            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": HOOK_CMD}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
     print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}; for Codex see README")
     return 0
@@ -158,6 +162,65 @@ def _proposed(root, tool, ti):
         yield p, text
 
 
+def _git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def _worktree_state(root):
+    """(toplevel, git dir, {"head": sha, "files": {path: hash}}) for the files git sees as changed, or None."""
+    top = _git(root, "rev-parse", "--show-toplevel")
+    if top.returncode:
+        return None  # not a git repo: we cannot tell what a command changed
+    top = top.stdout.strip()
+    gitdir = Path(top, _git(root, "rev-parse", "--git-dir").stdout.strip())
+    parts = _git(top, "status", "--porcelain", "-z", "--untracked-files=all").stdout.split("\0")
+    files, i = {}, 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        if "R" in e[:2] or "C" in e[:2]:
+            i += 1  # -z lists the old name of a rename or copy next
+        f = Path(top, e[3:])
+        files[e[3:]] = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "gone"
+    return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files}
+
+
+def _bash_hook(payload, root):
+    """A shell command can write any file without the edit hooks seeing it. Instead of parsing the
+    command, compare the files git sees as changed before and after it, and check the ones it touched."""
+    state = _worktree_state(root)
+    if state is None:
+        return 0
+    top, gitdir, now = state
+    snap = gitdir / "commonality-bash-snapshot.json"
+    if payload.get("hook_event_name") == "PreToolUse":
+        snap.write_text(json.dumps(now))  # never blocks: the agent must be able to run `commonality init`
+        return 0
+    try:
+        before = json.loads(snap.read_text())
+    except (FileNotFoundError, ValueError):
+        return 0
+    snap.unlink(missing_ok=True)
+    changed = {p for p, h in now["files"].items() if before["files"].get(p) != h}
+    if before["head"] and now["head"] != before["head"]:  # the command committed: its files are clean now
+        changed |= set(_git(top, "diff", "--name-only", before["head"], now["head"]).stdout.split("\n")) - {""}
+    changed = sorted(p for p in changed if _scoped(p))
+    item = core.load_work_item(top)
+    lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
+    found = list(_violations(top, core.load_rules(top), changed, item and item["kind"]))
+    blocking = lines + [_fmt(*v) for v in found if v[1].severity == "block"]
+    if blocking:
+        print("A shell command changed files that break the active rules or work item. "
+              "They are already written; fix them:\n" + "\n".join(blocking), file=sys.stderr)
+        return 2
+    if found:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                  "additionalContext": "\n".join(_fmt(*v) for v in found)}}))
+    return 0
+
+
 def _edited_paths(tool_input):
     if "file_path" in tool_input:
         return [tool_input["file_path"]]
@@ -168,6 +231,8 @@ def _edited_paths(tool_input):
 def cmd_hook():
     payload = json.load(sys.stdin)
     root = payload.get("cwd") or Path.cwd()
+    if payload.get("tool_name") == "Bash":
+        return _bash_hook(payload, root)
     if payload.get("tool_name") not in EDIT_TOOLS:
         return 0
     if payload.get("hook_event_name") == "PreToolUse":
