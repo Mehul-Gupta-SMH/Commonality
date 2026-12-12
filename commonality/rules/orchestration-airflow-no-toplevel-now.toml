@@ -1,0 +1,10 @@
+id = "orchestration.airflow-no-toplevel-now"
+severity = "warn"
+applies_to = ["*.py"]
+message = "Airflow DAG file reads the clock at parse time (a dynamic start_date or a top-level now()): use a fixed start_date and read the run's data interval (data_interval_start, ds) inside tasks, so reruns and backfills see the same window."
+# shortcut: regex heuristic; misses a clock read hidden behind a helper function, and flags a one-line `def f(): return datetime.now()` at column 0. Upgrade to an AST check if it misses too much.
+when = '(?m)^\s*(?:from|import)\s+airflow\b'
+forbid = [
+  '(?:start_date|end_date)\s*=\s*(?:datetime\.(?:now|utcnow|today)|date\.today|pendulum\.(?:now|today))\(',
+  '(?m)^[^\s#][^\n]*\b(?:datetime\.(?:now|utcnow|today)|date\.today|pendulum\.(?:now|today))\(',
+]
