@@ -60,6 +60,78 @@ class RuleTests(unittest.TestCase):
                          violations("a.py", "for x in y:\n    pass\nclient.messages.create(m=1)\n"))
 
 
+LLM = "client.chat.completions.create(model='m', messages=t)"
+LOOP_ID = "llm.batch-not-loop"
+CLOCK_ID = "orchestration.airflow-no-toplevel-now"
+WF_ID = "orchestration.temporal-deterministic"
+AIRFLOW = "from airflow import DAG\nfrom datetime import datetime\n"
+
+
+class AstRuleTests(unittest.TestCase):
+    def loop(self, src):
+        return LOOP_ID in violations("a.py", src)
+
+    def test_call_in_loop_shapes(self):
+        self.assertTrue(self.loop(f"for a in x:\n    for b in a:\n        {LLM}\n"))  # nested loop
+        self.assertTrue(self.loop(f"async def f():\n    async for a in x:\n        await {LLM}\n"))
+        self.assertTrue(self.loop(f"while more():\n    {LLM}\n"))
+        self.assertTrue(self.loop(f"rs = [{LLM} for t in texts]\n"))  # comprehension
+        self.assertTrue(self.loop(f"for t in x:\n    OpenAI().chat.completions.create(m=t)\n"))
+        self.assertFalse(self.loop(f"for a in x:\n    pass\n{LLM}\n"))  # after the loop
+        self.assertFalse(self.loop(f"for a in x:\n    pass\nelse:\n    {LLM}\n"))  # else runs once
+        self.assertFalse(self.loop(f"rs = [t for t in {LLM}]\n"))  # first iterable runs once
+        self.assertFalse(self.loop(f"for a in x:\n    def f():\n        {LLM}\n"))  # defined, not called, per iteration
+
+    def test_call_in_loop_limits(self):
+        self.assertFalse(self.loop(f"def one():\n    {LLM}\nfor a in x:\n    one()\n"))  # hidden behind a helper
+        self.assertFalse(self.loop(f"list(map(lambda t: {LLM}, x))\n"))  # hidden loop
+
+    def test_unparsable_file_falls_back_to_regex(self):
+        self.assertTrue(self.loop(f"for t in x:\n    {LLM}\n  oops(\n"))
+        self.assertFalse(self.loop(f"{LLM}\n  oops(\n"))
+
+    def test_airflow_one_line_function_is_not_parse_time(self):
+        self.assertEqual(violations("dag.py", AIRFLOW + "def f(): return datetime.now()\n"), set())
+        self.assertEqual(violations("dag.py", AIRFLOW + "def f(x=datetime.now()):\n    pass\n"), {CLOCK_ID})
+        self.assertEqual(violations("dag.py", AIRFLOW + "class C:\n    t = datetime.now()\n"), {CLOCK_ID})
+
+    def test_airflow_aliases_and_helper_limit(self):
+        alias = "from airflow import DAG\nfrom datetime import datetime as dt\nrun_day = dt.now()\n"
+        self.assertEqual(violations("dag.py", alias), {CLOCK_ID})
+        mod = "from airflow import DAG\nimport datetime as d\nrun_day = d.datetime.utcnow()\n"
+        self.assertEqual(violations("dag.py", mod), {CLOCK_ID})
+        inner = AIRFLOW + "def make():\n    return DAG('x', start_date=datetime.now())\n"
+        self.assertEqual(violations("dag.py", inner), {CLOCK_ID})  # start_date= is flagged anywhere
+        helper = AIRFLOW + "def start():\n    return datetime.now()\nwith DAG('x', start_date=start()):\n    pass\n"
+        self.assertEqual(violations("dag.py", helper), set())  # known limit
+
+    def test_temporal_nested_helper_and_alias(self):
+        nested = ("from temporalio import workflow\nfrom datetime import datetime as dt\n\n@workflow.defn\n"
+                  "class W:\n    @workflow.run\n    async def run(self):\n"
+                  "        def helper():\n            return dt.now()\n        return helper()\n")
+        self.assertEqual(violations("wf.py", nested), {WF_ID})
+        qualified = nested.replace("@workflow.defn", "@workflow.defn(name='w')").replace(
+            "from temporalio import workflow", "import temporalio.workflow as workflow")
+        self.assertEqual(violations("wf.py", qualified), {WF_ID})
+        outside = nested.replace("@workflow.defn\n", "")
+        self.assertEqual(violations("wf.py", outside), set())  # not a workflow class
+        module_helper = ("from temporalio import workflow\nfrom datetime import datetime\n\n"
+                         "def stamp():\n    return datetime.now()\n\n@workflow.defn\nclass W:\n"
+                         "    @workflow.run\n    async def run(self):\n        return stamp()\n")
+        self.assertEqual(violations("wf.py", module_helper), set())  # known limit
+
+    def test_team_rule_in_regex_form_and_bad_matcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "commonality.toml").write_text('rules_dir = "r"\n')
+            Path(d, "r").mkdir()
+            rule = Path(d, "r", "x.toml")
+            rule.write_text('id = "t.x"\nmessage = "m"\napplies_to = ["*.py"]\nforbid = ["eval\\\\("]\n')
+            self.assertEqual(violations("a.py", "eval(x)\n", d), {"t.x"})
+            rule.write_text('id = "t.x"\nmessage = "m"\napplies_to = ["*.py"]\npython = "nope"\ncalls = ["a"]\n')
+            with self.assertRaises(ValueError):
+                core.load_rules(d)
+
+
 ALWAYS = {"ticket-to-work-item", "handoff-note", "update-ticket"}
 
 

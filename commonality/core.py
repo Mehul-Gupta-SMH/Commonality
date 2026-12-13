@@ -4,6 +4,7 @@ import hashlib
 import re
 import shutil
 import tomllib
+from . import ast_checks
 from fnmatch import fnmatch
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -26,6 +27,9 @@ class Rule:
     require: tuple = ()  # regexes that must all match
     forbid: tuple = ()  # regexes that must not match
     kinds: tuple = ()  # work-item kinds this rule applies to; empty = always
+    python: str = ""  # optional AST matcher (see ast_checks.py); require/forbid are the fallback if the file does not parse
+    calls: tuple = ()  # call-name globs the matcher looks for
+    decorator: str = ""  # decorator glob, for the matcher that looks inside a decorated class
 
 
 def _overlay(root):
@@ -48,11 +52,17 @@ def load_rules(root):
         for k in ("id", "message", "applies_to"):
             if k not in d:
                 raise ValueError(f"{f.name}: missing '{k}'")
-        if not (d.get("require") or d.get("forbid")):
+        if not (d.get("require") or d.get("forbid") or d.get("python")):
             raise ValueError(f"{f.name}: needs 'require' or 'forbid'")
+        if d.get("python") and d["python"] not in ast_checks.MATCHERS:
+            raise ValueError(f"{f.name}: unknown python matcher '{d['python']}' (known: {', '.join(ast_checks.MATCHERS)})")
+        if d.get("python") and not d.get("calls"):
+            raise ValueError(f"{f.name}: a 'python' matcher needs 'calls'")
+        if d.get("python") == "call-in-decorated-class" and not d.get("decorator"):
+            raise ValueError(f"{f.name}: 'call-in-decorated-class' needs 'decorator'")
         if d.get("severity", "block") not in ("block", "warn"):
             raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
-        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds")}})  # a team rule with the same id replaces the built-in
+        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds", "calls")}})  # a team rule with the same id replaces the built-in
     for d in _overlay(root).get("disable", []):
         if not d.get("reason", "").strip():
             raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
@@ -218,6 +228,10 @@ def check_text(rules, path, text, kind=None):
         if not any(PurePath(path).match(g) for g in r.applies_to):
             continue
         if r.when and not re.search(r.when, text):
+            continue
+        if r.python and (hits := ast_checks.run(r, text)) is not None:
+            for h in hits:
+                yield r, h
             continue
         if missing := [p for p in r.require if not re.search(p, text)]:
             yield r, f"{len(missing)} of {len(r.require)} required patterns missing"

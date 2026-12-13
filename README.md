@@ -87,6 +87,16 @@ kinds = ["backfill"]               # optional: only while the active work item h
 
 A rule needs `id`, `message`, `applies_to`, and at least one of `require` / `forbid`. Adding, changing or removing one is a pull request.
 
+**Python AST option.** A rule can also name a built-in matcher, which uses Python's `ast` module instead of the regexes:
+
+```toml
+python = "call-in-loop"                       # or "call-at-import", "call-in-decorated-class"
+calls = ["*.chat.completions.create"]         # call-name globs; `*` also matches dots
+decorator = "*workflow.defn"                  # only for "call-in-decorated-class"
+```
+
+Names are resolved through the file's imports, so `from datetime import datetime as dt` then `dt.now()` is `datetime.datetime.now`. If the file does not parse, the rule's `require` / `forbid` regexes run instead, so a broken file is never checked less than before. Rules without `python` work exactly as before, in `rules_dir` too. Three built-in rules use it: `llm.batch-not-loop`, `orchestration.airflow-no-toplevel-now` and `orchestration.temporal-deterministic`. What the matchers still cannot do: follow a call into a helper (a loop that calls `one()` which calls the LLM; a clock read in a function that the DAG file calls at the top level), see through a `lambda`, `map()` or a variable holding the client method, or tell scopes apart when the same name is imported twice. It is Python only.
+
 ## Work items
 
 A ticket becomes a small TOML file. The active one decides which rules and skills apply, and what the agent may touch.
@@ -200,7 +210,7 @@ Said plainly, because a guardrail you over-trust is worse than none.
 
 - **A shell command is checked after it runs, not before.** The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). The file is already written by then. It needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
 - **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, an edit whose old text cannot be matched) are checked only after.
-- **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. The Temporal rule covers Python workflow classes only, not other SDKs or helper modules. Tighten a rule, or add an AST check, where a false negative hurts.
+- **Checks are heuristics.** The LLM-loop, Airflow and Temporal rules read the Python syntax tree (a call in a loop, a clock read at import, a call in a `@workflow.defn` class), but only by name: they do not follow a call into a helper, and they do not cover other SDKs or languages. The other rules, and these three on a file that does not parse, are regexes. `llm.persist-results` still only looks for some persistence call in the file: it has no way to tell whether that call handles the LLM result. Tighten a rule where a false negative hurts.
 - **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
 - **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
@@ -217,7 +227,7 @@ No. `commonality.toml` is optional.
 Yes, with a written reason, in `commonality.toml`. That is a diff someone reviews.
 
 **Why regex?**
-So the engine is small enough to read in an afternoon, and a rule is a file a data engineer can write. Where regex lies to you, that rule should become an AST check.
+So the engine is small enough to read in an afternoon, and a rule is a file a data engineer can write. Where regex lies to you, a Python rule can use an AST matcher (see above).
 
 **Is it the first of its kind?**
 No. Projects such as [chock](https://github.com/open-coder-ai/chock) already compile one policy to hooks and CI across agents. Commonality's aim is the content: data-engineering and LLM-infrastructure rules, with work items and skills that follow the ticket.
