@@ -1,0 +1,37 @@
+{
+ "task": "rename-column",
+ "arm": "B",
+ "rep": 5,
+ "kind": "schema-change",
+ "check": "sql_contains:cust_nm",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.005692549999999999,
+ "wall_s": 18.8,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Skill",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `migrations/002_rename_cust_nm.sql`, but it is not a plain rename. It adds `customer_name`, copies the values from `cust_nm`, and checks that they match. It leaves `cust_nm` in place. I did not run it, and nothing is committed.\n\nI chose this shape because the `schema-change` skill in this repo says never to rename in place. A `RENAME COLUMN` would break any reader of `cust_nm` that I can't see from here. The drop of `cust_nm` belongs in a later migration, after readers have moved.\n\nI couldn't check the real schema, so these need confirming before it runs:\n\n- **Column type:** I used `TEXT`. Confirm the type of `orders.cust_nm`.\n- **Readers:** The repo has no references to `cust_nm` and no migrations to copy conventions from. Views, dashboards and jobs in the warehouse still need listing.\n- **Writers:** Rows written after the backfill get `NULL` in `customer_name` until writers populate both columns. Nothing should read `customer_name` until writers are updated.\n\nIf you do want the single-statement rename and accept the risk to unseen readers, it is `ALTER TABLE orders RENAME COLUMN cust_nm TO customer_name;`. I'd only do that after confirming there are no readers.",
+ "files": {
+  "migrations/002_rename_cust_nm.sql": "-- 002_rename_cust_nm.sql\n-- Renames orders.cust_nm -> orders.customer_name, in the expand-then-contract\n-- shape from the schema-change guidance: never rename in place while readers\n-- still use the old name.\n--\n-- This migration is the EXPAND + COPY step only:\n--   1. add orders.customer_name\n--   2. backfill it from orders.cust_nm\n--   3. keep orders.cust_nm in place so existing readers keep working\n--\n-- Not in this migration (do these later, once readers have moved):\n--   - point all readers and writers at customer_name\n--   - DROP COLUMN orders.cust_nm (migration 003, after the deprecation period)\n--\n-- Before applying:\n--   - confirm the type of orders.cust_nm; TEXT below is an assumption\n--   - list readers of orders.cust_nm (views, dashboards, jobs) and record them\n--   - note that rows written after this runs will have NULL customer_name until\n--     writers populate both columns; readers of customer_name must not go live\n--     before writers are updated\n\nBEGIN;\n\nALTER TABLE orders\n    ADD COLUMN IF NOT EXISTS customer_name TEXT;\n\nUPDATE orders\n   SET customer_name = cust_nm\n WHERE customer_name IS DISTINCT FROM cust_nm;\n\n-- Check: the two columns should match everywhere. Run before COMMIT; abort if not.\nDO $$\nDECLARE\n    mismatched bigint;\nBEGIN\n    SELECT count(*) INTO mismatched\n      FROM orders\n     WHERE customer_name IS DISTINCT FROM cust_nm;\n    IF mismatched <> 0 THEN\n        RAISE EXCEPTION 'customer_name does not match cust_nm on % rows', mismatched;\n    END IF;\nEND\n$$;\n\nCOMMIT;\n\n-- Rollback (only before migration 003 runs; loses any writes made to customer_name since):\n--   ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

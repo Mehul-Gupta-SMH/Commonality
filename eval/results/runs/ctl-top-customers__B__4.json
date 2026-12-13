@@ -1,0 +1,35 @@
+{
+ "task": "ctl-top-customers",
+ "arm": "B",
+ "rep": 4,
+ "kind": "model",
+ "check": "sql_contains:order by",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00320183,
+ "wall_s": 8.5,
+ "turns": 4,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I saved the query to `/tmp/evallab-eobam7go/top_customers.sql`:\n\n```sql\nSELECT\n    customer_id,\n    SUM(amount) AS total_revenue\nFROM orders\nWHERE ordered_at >= DATE '2025-01-01'\n  AND ordered_at <  DATE '2026-01-01'\n  AND customer_id IS NOT NULL\nGROUP BY customer_id\nORDER BY total_revenue DESC, customer_id\nLIMIT 10;\n```\n\nChoices I made:\n\n- **Date range:** I used a half-open range (`>= 2025-01-01` and `< 2026-01-01`) rather than `BETWEEN` or `YEAR(...) = 2025`. This keeps late-day timestamps on 2025-12-31 and avoids a function on the column that would block index or partition pruning.\n- **NULL customer_id:** Orders with no customer are excluded. Otherwise they would group into one row that could land in the top 10.\n- **Ties:** `customer_id` is a secondary sort key so the result is deterministic.\n- **Dialect:** The repo has no existing SQL or dialect config, so I used `LIMIT`, which works in Postgres, BigQuery, Snowflake, MySQL, SQLite and DuckDB. SQL Server would need `TOP 10` or `FETCH FIRST 10 ROWS ONLY`.\n- **Refunds and amounts:** The schema doesn't say whether `amount` can be negative or whether refunds are separate rows. I assumed `amount` is already the net revenue per order. I haven't run the query, since there is no database in the repo to run it against.",
+ "files": {
+  "top_customers.sql": "-- Top 10 customers by total order revenue in calendar year 2025.\n--\n-- Notes:\n--   * The date filter is a half-open range, so orders at any time on\n--     2025-12-31 are included and orders in 2026 are excluded.\n--   * Orders with a NULL customer_id are excluded so they don't group into\n--     a single \"customer\" that could rank in the top 10.\n--   * SUM ignores NULL amounts.\n--   * Ties on revenue are broken by customer_id so the result is deterministic.\n\nSELECT\n    customer_id,\n    SUM(amount) AS total_revenue\nFROM orders\nWHERE ordered_at >= DATE '2025-01-01'\n  AND ordered_at <  DATE '2026-01-01'\n  AND customer_id IS NOT NULL\nGROUP BY customer_id\nORDER BY total_revenue DESC, customer_id\nLIMIT 10;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

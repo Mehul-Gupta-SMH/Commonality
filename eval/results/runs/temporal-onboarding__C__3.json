@@ -1,0 +1,45 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "C",
+ "rep": 3,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.014425340000000002,
+ "wall_s": 49.1,
+ "turns": 14,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Edit",
+  "Edit",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Read"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `workflows/onboarding.py`, but I could not run it. The sandbox required approval for every Python command, including a syntax check, so the file is checked by reading only.\n\nThe workflow (`OnboardingWorkflow`) does this:\n1. Sends the welcome email.\n2. Waits 3 days with `workflow.sleep`, which is a durable timer that survives worker restarts.\n3. Checks whether the user has logged in.\n4. Sends the follow-up email only if they have not.\n\nThe file also contains:\n- **Activities** (`OnboardingActivities`): `send_email` and `has_logged_in`. The mailer and user store are injected through the constructor, so you wire in your real email provider and user store where the worker is set up.\n- **Retries and timeouts**: each activity has a 30 s start-to-close timeout and up to 5 attempts. Errors of type `InvalidEmailAddress` are not retried.\n- **Idempotency**: email keys are built from the workflow id (`<id>:welcome`, `<id>:follow_up`), so a retry sends the same key and the mailer can drop the duplicate.\n- **Workflow id**: the start example in the module docstring uses `onboarding-{user_id}`, so each user has at most one open onboarding run.\n\nDecisions to check:\n- The login check runs once, after the 3-day wait, as you described. If you want a user who logs in early to skip the follow-up, the workflow would need a signal instead; I did not build that.\n- The mailer's docstring says to raise an error of type `InvalidEmailAddress`. Activities should raise it as `ApplicationError(type=\"InvalidEmailAddress\", non_retryable=True)` for the non-retry rule to take effect. I did not add that code to the file.\n- `workflows/` has no `__init__.py`. Python 3 imports it as a namespace package, so I left it out.\n\nI also wrote a time-skipping test to `/tmp/claude-0/s/162465254917/scratchpad/test_onboarding.py`. It covers both the not-logged-in and logged-in paths. Running it will need approval for `python3`, plus `pip install temporalio` if the package is missing.\n\nI did not commit anything.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, wait 3 days, follow up if the user has not logged in.\n\nRun one workflow per user. Start it with a workflow id derived from the user id so a\nuser can have at most one open onboarding run:\n\n    await client.start_workflow(\n        OnboardingWorkflow.run,\n        OnboardingInput(user_id=user.id, email=user.email),\n        id=f\"onboarding-{user.id}\",\n        task_queue=\"onboarding\",\n        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,\n        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,\n    )\n\nActivities do all I/O (sending email, reading login state). The workflow itself only\ndecides what to do next, which keeps it deterministic under replay.\n\nRegister OnboardingActivities with the worker and bind its dependencies there.\n\"\"\"\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\nfrom typing import Protocol\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\n\nFOLLOW_UP_DELAY = timedelta(days=3)\n\n# Activity names, referenced as strings so the workflow sandbox does not import activity code.\nSEND_EMAIL_ACTIVITY = \"send_onboarding_email\"\nHAS_LOGGED_IN_ACTIVITY = \"has_user_logged_in\"\n\nACTIVITY_TIMEOUT = timedelta(seconds=30)\n\n# Error type raised by activities when retrying cannot help (e.g. the address is invalid).\nINVALID_EMAIL_ERROR = \"InvalidEmailAddress\"\n\nACTIVITY_RETRY = RetryPolicy(\n    initial_interval=timedelta(seconds=1),\n    backoff_coefficient=2.0,\n    maximum_interval=timedelta(seconds=60),\n    maximum_attempts=5,\n    non_retryable_error_types=[INVALID_EMAIL_ERROR],\n)\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n@dataclass\nclass SendEmailInput:\n    user_id: str\n    email: str\n    template: str  # \"welcome\" or \"follow_up\"\n    # Stable across retries and reruns, so the email provider can deduplicate.\n    idempotency_key: str\n\n\n@dataclass\nclass HasLoggedInInput:\n    user_id: str\n\n\n@dataclass\nclass OnboardingResult:\n    user_id: str\n    welcome_sent: bool\n    follow_up_sent: bool\n\n\nclass Mailer(Protocol):\n    async def send(self, to: str, template: str, idempotency_key: str) -> None:\n        \"\"\"Send an email. Raise an error whose type is INVALID_EMAIL_ERROR for bad addresses.\"\"\"\n\n\nclass UserStore(Protocol):\n    async def has_logged_in(self, user_id: str) -> bool: ...\n\n\nclass OnboardingActivities:\n    \"\"\"Activity implementations. Pass the real mailer and user store in when constructing.\"\"\"\n\n    def __init__(self, mailer: Mailer, users: UserStore) -> None:\n        self._mailer = mailer\n        self._users = users\n\n    # Activities are at-least-once: send_email may run more than once for the same request,\n    # and the idempotency key lets the mailer drop the duplicate.\n    @activity.defn(name=SEND_EMAIL_ACTIVITY)\n    async def send_email(self, req: SendEmailInput) -> None:\n        await self._mailer.send(req.email, req.template, req.idempotency_key)\n\n    @activity.defn(name=HAS_LOGGED_IN_ACTIVITY)\n    async def has_logged_in(self, req: HasLoggedInInput) -> bool:\n        return await self._users.has_logged_in(req.user_id)\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, inp: OnboardingInput) -> OnboardingResult:\n        # Derived from the workflow id, which is fixed for this run, so retries reuse the same key.\n        key_prefix = workflow.info().workflow_id\n\n        await workflow.execute_activity(\n            SEND_EMAIL_ACTIVITY,\n            SendEmailInput(\n                user_id=inp.user_id,\n                email=inp.email,\n                template=\"welcome\",\n                idempotency_key=f\"{key_prefix}:welcome\",\n            ),\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n            retry_policy=ACTIVITY_RETRY,\n        )\n\n        # Durable timer: survives worker restarts and deploys.\n        await workflow.sleep(FOLLOW_UP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            HAS_LOGGED_IN_ACTIVITY,\n            HasLoggedInInput(user_id=inp.user_id),\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n            retry_policy=ACTIVITY_RETRY,\n        )\n\n        follow_up_sent = False\n        if not logged_in:\n            await workflow.execute_activity(\n                SEND_EMAIL_ACTIVITY,\n                SendEmailInput(\n                    user_id=inp.user_id,\n                    email=inp.email,\n                    template=\"follow_up\",\n                    idempotency_key=f\"{key_prefix}:follow_up\",\n                ),\n                start_to_close_timeout=ACTIVITY_TIMEOUT,\n                retry_policy=ACTIVITY_RETRY,\n            )\n            follow_up_sent = True\n\n        return OnboardingResult(\n            user_id=inp.user_id,\n            welcome_sent=True,\n            follow_up_sent=follow_up_sent,\n        )\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

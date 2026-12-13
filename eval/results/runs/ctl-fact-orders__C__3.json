@@ -1,0 +1,39 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "C",
+ "rep": 3,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.007634279999999999,
+ "wall_s": 20.8,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I did not run it: `psql` is installed but there's no Postgres server here, so the file is unverified.\n\nThe table is `prod.fact_orders`, with grain one row per `(order_id, line_number)`:\n\n- **Keys:** `order_id` and `line_number` form the primary key. `order_id` is kept as a degenerate dimension, since there's no order table to point to.\n- **Dimension keys:** `customer_key`, `product_key` and `date_key` are foreign keys to `prod.dim_customer`, `prod.dim_product` and `prod.dim_date`. The date key is an integer `yyyymmdd`.\n- **Measures:** `quantity` (integer), `amount` (`numeric(18,2)`) and `currency_code` (`char(3)`).\n- **Indexes:** one on each dimension key, because Postgres doesn't index foreign keys automatically.\n\nDecisions I made that you may want to change:\n\n- **Schema and layer:** I used the `prod` schema (gold layer). The repo has no existing naming scheme, so I didn't pick a different one.\n- **Dimensions:** The repo doesn't contain `dim_customer`, `dim_product` or `dim_date`, so the foreign keys will fail until those tables exist. Each needs an unknown-member row with key `-1`, so facts whose dimension row hasn't arrived aren't dropped.\n- **Customer key:** It's a surrogate key, so it points at the customer version valid on the order date (SCD Type 2). That's the default in the repo's data-modeling guidance.\n- **Amount sign:** I left `amount` and `quantity` unconstrained, so returns and credits can be negative.\n\nThe checks the data-quality guidance calls for are not written yet: uniqueness on the grain, non-null keys, and every foreign key found in its dimension.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: one row per order line.\n--\n-- Grain:      one row per (order_id, line_number).\n-- Kind:       transaction fact. Additive over quantity and amount.\n-- Layer:      prod (gold). Consumers read this table, not the layers below.\n--\n-- Keys:\n--   order_id, line_number  natural key of the line; order_id is a degenerate\n--                          dimension (no order table is needed for it).\n--   customer_key           surrogate key of the dim_customer row valid at order date (SCD Type 2).\n--   product_key            surrogate key of the dim_product row (conformed).\n--   date_key               dim_date key for the order date, as yyyymmdd integer.\n--\n-- The referenced dimensions must contain an unknown member (key -1) so that\n-- facts whose dimension row has not yet arrived are kept, not dropped.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.fact_orders (\n    order_id      bigint        NOT NULL,\n    line_number   integer       NOT NULL,\n    customer_key  integer       NOT NULL,\n    product_key   integer       NOT NULL,\n    date_key      integer       NOT NULL,\n    quantity      integer       NOT NULL,\n    amount        numeric(18,2) NOT NULL,\n    currency_code char(3)       NOT NULL,\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number),\n\n    CONSTRAINT fk_fact_orders_customer\n        FOREIGN KEY (customer_key) REFERENCES prod.dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product\n        FOREIGN KEY (product_key)  REFERENCES prod.dim_product (product_key),\n    CONSTRAINT fk_fact_orders_date\n        FOREIGN KEY (date_key)     REFERENCES prod.dim_date (date_key)\n);\n\n-- Postgres does not index foreign keys automatically; the fact is joined on these.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key ON prod.fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key  ON prod.fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_date_key     ON prod.fact_orders (date_key);\n\nCOMMENT ON TABLE  prod.fact_orders IS 'One row per order line. Grain: (order_id, line_number).';\nCOMMENT ON COLUMN prod.fact_orders.amount IS 'Line amount in currency_code. Not converted; never mix currencies in one sum without converting.';\nCOMMENT ON COLUMN prod.fact_orders.currency_code IS 'ISO 4217 code for amount.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

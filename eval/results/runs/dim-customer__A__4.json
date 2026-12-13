@@ -1,0 +1,38 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 4,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0036511299999999994,
+ "wall_s": 10.9,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I have not run it against a database: `psql` is installed but there is no Postgres server here, so the syntax is unverified.\n\nThe table is a Type 1 dimension:\n\n- **`customer_key`**: a `bigint` identity column as the primary key. Fact tables should reference this.\n- **`customer_id`**: the natural key from `stg_customers`, with a unique constraint. The load should upsert on it.\n- **`name`, `email`, `country`, `plan`**: copied from staging. All are nullable, since the source doesn't say otherwise.\n- **`loaded_at`**: `timestamptz` defaulting to `now()`, recording when the row was last written.\n\nChoices you may want to change:\n\n- **No history tracking.** `stg_customers` has no change timestamp, so I didn't build SCD Type 2. If you need plan-change history, the source needs an `updated_at` or a change feed first.\n- **`text` for the natural key.** I didn't know the source's `customer_id` type. If it's an integer, change the column to match.\n- **No load script.** The file has only the `CREATE TABLE` and comments. The upsert from `stg_customers` is not written yet.\n\nThe file is uncommitted. I can commit it or add the upsert next if you want.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension for the Postgres warehouse.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- Type 1 dimension: the source has no change timestamps, so history is not\n-- tracked. Each load should upsert on customer_id, overwriting attributes.\n-- The surrogate key customer_key is stable for the life of the row and is\n-- what fact tables should reference.\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id   text        NOT NULL,   -- natural key from the source system\n    name          text,\n    email         text,\n    country       text,\n    plan          text,\n    loaded_at     timestamptz NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_uq UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  dim_customer             IS 'Customer dimension (Type 1), sourced from stg_customers.';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Warehouse surrogate key; reference this from fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id  IS 'Natural key from the source system.';\nCOMMENT ON COLUMN dim_customer.loaded_at    IS 'When this row was last written by the load.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

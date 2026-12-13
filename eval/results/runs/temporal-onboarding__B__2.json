@@ -1,0 +1,38 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "B",
+ "rep": 2,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006677270000000001,
+ "wall_s": 22.2,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `workflows/onboarding.py`, but I could not run it. Every Bash command that invokes Python was refused as needing approval, so the file is unexecuted and untested. I did not commit it.\n\nThe file contains:\n\n- **`OnboardingWorkflow.run`** takes `user_id` and `email`. It sends the welcome email, waits 3 days with `workflow.sleep` (a durable timer), checks whether the user has logged in, and sends the follow-up only if they have not. It returns a short status string.\n- **Three activities**: `send_welcome_email`, `has_logged_in` and `send_followup_email`. Each has a 30-second per-attempt timeout and at most 5 attempts with exponential backoff. An invalid email is raised as non-retryable, so it fails without retries.\n- **Idempotency:** the email activities are documented with keys `welcome:<user_id>` and `followup:<user_id>`. A retried send should not produce a second email if the provider honours the key.\n- **Start usage** is in the module docstring: the workflow id is `onboarding-{user_id}`, so a second start for the same user is rejected while the first is still open.\n\nChoices I made that you may want to change:\n\n- **Stubbed activities.** The activity bodies raise `NotImplementedError` because I don't know your email provider or user store. The workflow will fail after its retries until you fill them in. Nothing is silently skipped.\n- **Login check happens only once, after 3 days.** I read \"has not logged in\" as \"has not logged in by the time the 3 days end\". If you want the follow-up cancelled by a login during the wait, that needs a signal or a different design.\n- **Task queue** is the constant `onboarding`. I did not add a worker entry point.\n\nStill to do: run `python3 -m py_compile workflows/onboarding.py`, install `temporalio`, and run a test with `WorkflowEnvironment.start_time_skipping()` and mocked activities. Once the Bash permission is granted, I can do these now.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, wait 3 days, follow up if the user has not logged in.\n\nStart one run per user, with the workflow id derived from the business key so a\nsecond start for the same user is rejected while the first is still open:\n\n    await client.start_workflow(\n        OnboardingWorkflow.run,\n        OnboardingInput(user_id=user_id, email=email),\n        id=f\"onboarding-{user_id}\",\n        task_queue=ONBOARDING_TASK_QUEUE,\n    )\n\nWorkflow code is replayed, so it must stay deterministic. All I/O lives in the\nactivities below. Email sends use idempotency keys derived from the user id, so\na retried activity does not send a second email when the provider honours the key.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\nfrom temporalio.exceptions import ApplicationError\n\nONBOARDING_TASK_QUEUE = \"onboarding\"\nFOLLOWUP_DELAY = timedelta(days=3)\n\n# Every activity gets a per-attempt timeout and a bounded retry policy.\n# Bad input is not retried: it will not fix itself.\n_ACTIVITY_OPTIONS = {\n    \"start_to_close_timeout\": timedelta(seconds=30),\n    \"retry_policy\": RetryPolicy(\n        initial_interval=timedelta(seconds=1),\n        backoff_coefficient=2.0,\n        maximum_interval=timedelta(minutes=2),\n        maximum_attempts=5,\n        non_retryable_error_types=[\"InvalidEmail\"],\n    ),\n}\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n# ---------------------------------------------------------------------------\n# Activities (side effects). Replace the bodies with calls to your email\n# provider and user store.\n# ---------------------------------------------------------------------------\n\n\n@activity.defn\nasync def send_welcome_email(user_id: str, email: str) -> None:\n    \"\"\"Send the welcome email. Idempotency key: welcome:<user_id>.\"\"\"\n    if \"@\" not in email:\n        raise ApplicationError(f\"invalid email for user {user_id}\", type=\"InvalidEmail\", non_retryable=True)\n    raise NotImplementedError(\"wire up the email provider\")\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    \"\"\"Return True if the user has logged in since onboarding started.\"\"\"\n    raise NotImplementedError(\"wire up the user store\")\n\n\n@activity.defn\nasync def send_followup_email(user_id: str, email: str) -> None:\n    \"\"\"Send the follow-up email. Idempotency key: followup:<user_id>.\"\"\"\n    raise NotImplementedError(\"wire up the email provider\")\n\n\n# ---------------------------------------------------------------------------\n# Workflow\n# ---------------------------------------------------------------------------\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, params: OnboardingInput) -> str:\n        await workflow.execute_activity(\n            send_welcome_email,\n            args=[params.user_id, params.email],\n            **_ACTIVITY_OPTIONS,\n        )\n\n        # Durable timer: survives worker restarts and can last days.\n        await workflow.sleep(FOLLOWUP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in,\n            params.user_id,\n            **_ACTIVITY_OPTIONS,\n        )\n        if logged_in:\n            return \"skipped_followup: user logged in\"\n\n        await workflow.execute_activity(\n            send_followup_email,\n            args=[params.user_id, params.email],\n            **_ACTIVITY_OPTIONS,\n        )\n        return \"followup_sent\"\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}
