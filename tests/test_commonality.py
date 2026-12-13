@@ -452,6 +452,106 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)
         self.assertEqual(self.hook(edit)[0], 0)
 
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.run_in(cli.main, list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def kind_file(self, kind, name="w.toml"):
+        f = self.root / name
+        f.write_text(f'id = "T-1"\nkind = "{kind}"\n')
+        return str(f)
+
+    # --- one-line errors (#7)
+
+    def test_broken_overlay_is_one_line_not_a_traceback(self):
+        for bad, word in (("rules_dir = \n", "commonality:"), ('[[disable]]\nid = "data.scd2-dimensions"\n', "needs a reason")):
+            (self.root / "commonality.toml").write_text(bad)
+            code, out, err = self.run_cli("init")
+            self.assertEqual(code, 1)
+            self.assertIn(word, err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", err)
+
+    def test_debug_flag_keeps_the_traceback(self):
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        with self.assertRaises(ValueError), redirect_stdout(io.StringIO()):
+            self.run_in(cli.main, ["init", "--debug"])
+
+    def test_missing_files_are_one_line_too(self):
+        code, _, err = self.run_cli("work", str(self.root / "nope.toml"))
+        self.assertEqual(code, 1)
+        self.assertIn("commonality:", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        code, _, err = self.run_cli("check")  # not a git repository
+        self.assertEqual(code, 1)
+        self.assertIn("commonality:", err)
+
+    def test_hook_blocks_instead_of_failing_open_on_a_broken_overlay(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a.py"}}
+        code, msg = self.hook(edit)
+        self.assertEqual(code, 2)  # a traceback would exit 1, which does not block
+        self.assertIn("edits are blocked", msg)
+        self.assertEqual(self.hook({**edit, "tool_name": "Bash"})[0], 0)  # init must stay runnable
+
+    # --- unknown kinds (#6)
+
+    def test_unknown_kind_warns_on_work_and_check(self):
+        code, _, err = self.run_cli("work", self.kind_file("backfil"))
+        self.assertEqual(code, 0)  # warning only: the item is still activated
+        self.assertIn("matches no rule or skill", err)
+        self.assertIn("did you mean 'backfill'", err)
+        self.assertTrue((self.root / core.WORK_ITEM).exists())
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        code, out, _ = self.run_cli("check")
+        self.assertIn("warning: work item kind 'backfil'", out)
+        self.assertEqual(code, 1 if core.lock_problem(self.root) else 0)  # only the missing lock fails it
+
+    def test_known_and_declared_kinds_are_quiet(self):
+        self.assertEqual(self.run_cli("work", self.kind_file("backfill"))[2], "")
+        self.assertIn("matches no rule", self.run_cli("work", self.kind_file("ml-training"))[2])
+        (self.root / "commonality.toml").write_text('kinds = ["ml-training"]\n')
+        self.assertEqual(self.run_cli("work", self.kind_file("ml-training"))[2], "")
+
+    def test_strict_kinds_makes_it_an_error(self):
+        (self.root / "commonality.toml").write_text("strict_kinds = true\n")
+        code, _, err = self.run_cli("work", self.kind_file("backfil"))
+        self.assertEqual(code, 1)
+        self.assertIn("error:", err)
+        self.assertFalse((self.root / core.WORK_ITEM).exists())  # not activated
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        (self.root / ".commonality").mkdir()
+        (self.root / core.WORK_ITEM).write_text('id = "T-1"\nkind = "backfil"\n')
+        self.assertEqual(self.run_cli("init")[0], 0)
+        self.assertEqual(self.run_cli("check")[0], 1)
+
+    # --- [[disable_skill]] (#6)
+
+    def test_disable_skill_needs_a_reason_and_a_real_skill(self):
+        (self.root / "commonality.toml").write_text('[[disable_skill]]\nid = "sql-review"\n')
+        with self.assertRaises(ValueError):
+            core.skill_sources(self.root)
+        (self.root / "commonality.toml").write_text('[[disable_skill]]\nid = "nope"\nreason = "x"\n')
+        with self.assertRaises(ValueError):
+            core.skill_sources(self.root)
+
+    def test_disabled_skill_is_not_installed_and_is_removed_if_it_was(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_work, [self.kind_file("model")])
+        self.assertTrue((self.root / core.SKILLS_DIR / "sql-review").exists())
+        (self.root / "commonality.toml").write_text(
+            '[[disable_skill]]\nid = "sql-review"\nreason = "we use sqlfluff in CI instead"\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.assertFalse((self.root / core.SKILLS_DIR / "sql-review").exists())
+        self.assertNotIn("sql-review", core.wanted_skills(self.root, "model"))
+        self.assertIn("data-modeling", core.wanted_skills(self.root, "model"))
+        self.assertIsNone(core.lock_problem(self.root))  # the lock covers the overlay, so it was refreshed
+
     def test_post_edit_blocks_on_block_severity(self):
         (self.root / "a.sql").write_text(BAD_DIM)
         code, msg = self.hook({"hook_event_name": "PostToolUse", "tool_name": "Write",

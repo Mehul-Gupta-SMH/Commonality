@@ -170,9 +170,18 @@ skills_dir = "team-skills"         # extra skills, as above
 [[disable]]
 id = "data.scd2-dimensions"
 reason = "Type 1 by design: this warehouse keeps no history"   # required
+
+[[disable_skill]]
+id = "sql-review"
+reason = "We run sqlfluff in CI instead"                       # required
+
+kinds = ["ml-training"]            # work-item kinds of your own that no rule or skill names
+strict_kinds = true                # an unknown kind is an error, not a warning
 ```
 
-Every exception is auditable: disabling a rule without a written reason is an error. Run `commonality init` after changing rules, skills or the overlay to refresh the lock. Who may change them is your organisation's call; commonality records which set is in force.
+Every exception is auditable: disabling a rule or a skill without a written reason is an error. A skill that was installed before you disabled it is removed by the next `commonality init`.
+
+A work item whose `kind` matches no rule or skill (say `backfil`) gets only the always-on ones, which is easy to miss. `commonality work` and `commonality check` say so, and suggest the nearest known kind. Run `commonality init` after changing rules, skills or the overlay to refresh the lock. Who may change them is your organisation's call; commonality records which set is in force.
 
 ## Commands
 
@@ -182,6 +191,8 @@ Every exception is auditable: disabling a rule without a written reason is an er
 | `commonality check [--base REF] [paths]` | The CI backstop: rules, lock, skills, and (with `--base`) scope. Exit 1 on a `block` violation. |
 | `commonality work [FILE \| --clear]` | Activate, show or clear the work item. Swaps the skills to match its kind. |
 | `commonality hook` | Called by the agent harness. Not run by hand. |
+
+A bad rule, skill or overlay prints one line (`commonality: <message>`) and exits 1. Add `--debug` for the traceback. If the rules cannot be loaded while the agent is working, the hook blocks edits with that message rather than skipping the checks.
 
 ## Limits
 

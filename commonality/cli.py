@@ -1,4 +1,4 @@
-"""commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness)."""
+"""commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness). Add --debug for tracebacks."""
 import hashlib
 import json
 import shutil
@@ -84,6 +84,9 @@ def cmd_check(args):
                 if problem := core.scope_problem(item, p):
                     print(problem)
                     failed = True
+    if item and (problem := core.kind_problem(root, item["kind"])):
+        print(("error: " if core.strict_kinds(root) else "warning: ") + problem)
+        failed |= core.strict_kinds(root)
     for p, r, detail in _violations(root, core.load_rules(root), paths, item and item["kind"]):
         print(_fmt(p, r, detail))
         failed |= r.severity == "block"
@@ -119,7 +122,11 @@ def cmd_work(args):
         core.install_skills(root, None)
         print("no active work item")
     elif args:
-        core.read_work_item(args[0])  # validate before activating
+        item = core.read_work_item(args[0])  # validate before activating
+        if problem := core.kind_problem(root, item["kind"]):
+            print(("error: " if core.strict_kinds(root) else "warning: ") + problem, file=sys.stderr)
+            if core.strict_kinds(root):
+                return 1
         f.parent.mkdir(exist_ok=True)
         shutil.copyfile(args[0], f)
         core.install_skills(root, core.read_work_item(f)["kind"])
@@ -226,6 +233,19 @@ def _edited_paths(tool_input):
 
 def cmd_hook():
     payload = json.load(sys.stdin)
+    try:
+        return _hook(payload)
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
+        # A traceback exits 1, which does not block, so a broken rule or overlay would silently turn
+        # enforcement off. Block instead, except before a shell command: `commonality init` must still run.
+        if payload.get("tool_name") == "Bash" and payload.get("hook_event_name") == "PreToolUse":
+            return 0
+        print(f"commonality: {e}\nThe rules cannot be loaded, so edits are blocked until this is fixed "
+              f"(run `commonality check` in a terminal).", file=sys.stderr)
+        return 2
+
+
+def _hook(payload):
     root = payload.get("cwd") or Path.cwd()
     if payload.get("tool_name") == "Bash":
         return _bash_hook(payload, root)
@@ -264,6 +284,18 @@ def cmd_hook():
 
 def main(argv=None):
     a = sys.argv[1:] if argv is None else argv
+    debug = "--debug" in a
+    a = [x for x in a if x != "--debug"]
+    try:
+        return _run(a)
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:  # ValueError covers bad TOML and JSON
+        if debug:
+            raise
+        print(f"commonality: {getattr(e, 'stderr', None) or e}".rstrip(), file=sys.stderr)
+        return 1
+
+
+def _run(a):
     if a[:1] == ["init"]:
         return cmd_init()
     if a[:1] == ["check"]:
