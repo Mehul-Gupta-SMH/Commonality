@@ -74,6 +74,16 @@ class OrchestrationRuleTests(unittest.TestCase):
         self.assertEqual(violations("wf.py", TEMPORAL_BAD), {"orchestration.temporal-deterministic"})
         self.assertEqual(violations("wf.py", TEMPORAL_OK), set())  # activity may call the network
 
+    def test_temporal_sdk_helpers_are_not_flagged(self):
+        sdk = ("from temporalio import workflow\nimport asyncio\n\n@workflow.defn\nclass Load:\n"
+               "    @workflow.run\n    async def run(self) -> str:\n"
+               "        n = workflow.random().randint(1, 9)\n        i = workflow.uuid4()\n"
+               "        await asyncio.sleep(5)\n        return f\"{workflow.now()}{n}{i}\"\n")
+        self.assertEqual(violations("wf.py", sdk), set())
+        bad = sdk.replace("workflow.random()", "random")
+        self.assertEqual(violations("wf.py", bad.replace("import asyncio", "import asyncio, random")),
+                         {"orchestration.temporal-deterministic"})
+
 
 class PackagedSkillsTests(unittest.TestCase):
     def setUp(self):

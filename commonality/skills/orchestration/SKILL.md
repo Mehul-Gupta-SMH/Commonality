@@ -14,8 +14,8 @@ If the repo already uses one, use it. Do not introduce a second orchestrator.
 | | Airflow | Temporal |
 |---|---|---|
 | Shape of work | Scheduled batch pipeline: a graph of tasks per time window | Long-running, event-driven process that must survive crashes and can wait days |
-| Unit of work | Task in a DAG, run per data interval | Activity called from workflow code |
-| Typical trigger | Schedule, or an upstream dataset | An event, API call or signal, one run per business key |
+| Unit of work | Task in a DAG, run per schedule tick or data interval | Activity called from workflow code |
+| Typical trigger | Schedule, or an upstream asset (called a dataset before Airflow 3) | An event, API call or signal, one run per business key |
 | State | Task state in the metadata database | The workflow's full event history; code is replayed |
 | Fits data work when | Daily or hourly loads, dbt or Spark runs, backfills by date | Multi-step processes with waits, approvals, retries across systems, per-entity orchestration |
 
