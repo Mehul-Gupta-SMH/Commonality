@@ -459,13 +459,6 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("data.scd2-dimensions", msg)
 
-    def test_post_edit_parses_apply_patch(self):
-        (self.root / "a.sql").write_text(BAD_DIM)
-        patch = "*** Begin Patch\n*** Update File: a.sql\n@@\n*** End Patch"
-        code, _ = self.hook({"hook_event_name": "PostToolUse", "tool_name": "apply_patch",
-                             "tool_input": {"command": patch}})
-        self.assertEqual(code, 2)
-
     def test_check_command_exit_codes(self):
         (self.root / "a.sql").write_text(GOOD_DIM)
         with redirect_stdout(io.StringIO()):

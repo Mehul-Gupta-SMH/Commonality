@@ -1,7 +1,6 @@
 """commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness)."""
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from . import core
 
-EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
 HOOK = "commonality hook"
 # Fails closed: a missing install would otherwise make the hook a silent no-op (exit 127 does not block).
@@ -108,7 +107,7 @@ def cmd_init():
         if not ours:
             entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": HOOK_CMD}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}; for Codex see README")
+    print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}")
     return 0
 
 
@@ -222,10 +221,7 @@ def _bash_hook(payload, root):
 
 
 def _edited_paths(tool_input):
-    if "file_path" in tool_input:
-        return [tool_input["file_path"]]
-    # shortcut: Codex apply_patch is parsed from its patch text, tool_input shape unverified
-    return re.findall(r"^\*\*\* (?:Add|Update) File: (.+)$", tool_input.get("command", ""), re.M)
+    return [tool_input["file_path"]] if "file_path" in tool_input else []
 
 
 def cmd_hook():

@@ -188,31 +188,11 @@ Every exception is auditable: disabling a rule without a written reason is an er
 Said plainly, because a guardrail you over-trust is worse than none.
 
 - **A shell command is checked after it runs, not before.** The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). The file is already written by then. It needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
-- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, `apply_patch`, an edit whose old text cannot be matched) are checked only after.
+- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, an edit whose old text cannot be matched) are checked only after.
 - **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. The Temporal rule covers Python workflow classes only, not other SDKs or helper modules. Tighten a rule, or add an AST check, where a false negative hurts.
 - **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
-- **Tested live with Claude Code only**, in short sessions with a small model. The Codex config below is written from the documented format and has not run against a live Codex session. Other agents get CI only.
-
-## Codex
-
-Codex hooks use the same exit-2-to-block contract. Add to your Codex config (the project `.codex/` layer must be trusted, and the hook reviewed in `/hooks`):
-
-```toml
-[[hooks.PreToolUse]]
-matcher = "apply_patch|Edit|Write"
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = "commonality hook"
-
-[[hooks.PostToolUse]]
-matcher = "apply_patch|Edit|Write"
-[[hooks.PostToolUse.hooks]]
-type = "command"
-command = "commonality hook"
-```
-
-Codex has no skills folder, so skills are not installed for it.
+- **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
 
 ## FAQ
 
