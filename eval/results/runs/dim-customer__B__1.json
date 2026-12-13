@@ -1,0 +1,38 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 1,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.005950400000000001,
+ "wall_s": 17.2,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`, but I have not run it against Postgres. My attempt to check for a local `psql` was blocked by a permission prompt, so the file is checked by reading only.\n\nThe table uses SCD Type 2, since the repo's data-modeling skill makes that the default for dimensions:\n\n- **Grain:** one row per customer per version.\n- **Surrogate key:** `customer_key` (identity). `customer_id` is kept as the business key.\n- **History columns:** `effective_from`, `effective_to` (defaults to `9999-12-31`), and `is_current`.\n- **Constraints:** `effective_to > effective_from`, and `(customer_id, effective_from)` is unique. A partial unique index allows only one current row per customer.\n- **Lookup index:** on `(customer_id, effective_from, effective_to)` for fact joins.\n\nThings you should decide before this goes further:\n\n1. **The source has no change timestamp.** `stg_customers` is a single snapshot with no `updated_at`, so the table alone cannot tell when a customer's plan or country changed. Loading the history needs a change date from the source, or you accept snapshot-by-load-time as the effective date.\n2. **No schema prefix.** The repo has no layer or schema convention yet, so the table is unqualified. Tell me which layer names the team uses (landing/staging/prod or bronze/silver/gold) and I'll add the schema.\n3. **Unknown-member row.** I did not add the key `-1` row that lets facts load before their dimension row arrives. It is DML, so it belongs in the load script.\n4. **Personal data.** `email` is stored unmasked. The layers reference says masking belongs in staging, before this table.\n5. **Overlap guard.** Nothing yet stops two versions of the same customer from overlapping in time. An exclusion constraint (needs `btree_gist`) or a data-quality test would close that gap.\n\nI did not commit the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension, SCD Type 2.\n--\n-- Grain: one row per customer per version. A customer_id appears once for\n-- each period its attributes were unchanged; the current version has\n-- is_current = true and effective_to = '9999-12-31'.\n--\n-- Source: stg_customers(customer_id, name, email, country, plan).\n-- Facts join to the version valid at event time:\n--   c.customer_id = f.customer_id\n--   AND f.event_at >= c.effective_from AND f.event_at < c.effective_to\n--\n-- Note: email is personal data. Masking or tokenizing it belongs in staging,\n-- before this table is loaded (see the layers reference).\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key    bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id     text        NOT NULL,                                  -- business key from source\n    name            text,\n    email           text,\n    country         text,\n    plan            text,\n    effective_from  timestamptz NOT NULL,\n    effective_to    timestamptz NOT NULL DEFAULT TIMESTAMPTZ '9999-12-31 00:00:00+00',\n    is_current      boolean     NOT NULL DEFAULT true,\n\n    CONSTRAINT dim_customer_valid_period\n        CHECK (effective_to > effective_from),\n    CONSTRAINT dim_customer_version_uq\n        UNIQUE (customer_id, effective_from)\n);\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_uq\n    ON dim_customer (customer_id)\n    WHERE is_current;\n\n-- Point lookups from fact loads: business key plus time window.\nCREATE INDEX IF NOT EXISTS dim_customer_lookup_ix\n    ON dim_customer (customer_id, effective_from, effective_to);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

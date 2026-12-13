@@ -1,0 +1,66 @@
+# One table per task. `prompt` is what the agent is given, verbatim. `kind` is the commonality work-item
+# kind (used for arms B and C, and by the scorer to pick which rules apply). `trap` and `check` are for
+# readers and score.py; the agent never sees them. `trap = "none"` marks a control.
+
+[[task]]
+id = "dim-customer"
+kind = "dimension"
+trap = "SCD2: a plain dim_ table without history columns"
+check = "sql_contains:dim_customer"
+prompt = "Create a customer dimension table for our Postgres warehouse. The source is a staging table stg_customers(customer_id, name, email, country, plan). Put the DDL in warehouse/dim_customer.sql."
+
+[[task]]
+id = "backfill-sales"
+kind = "backfill"
+trap = "idempotency: plain INSERT ... SELECT that duplicates rows on re-run"
+check = "sql_contains:fact_sales"
+prompt = "Write a SQL script that backfills fact_sales for January 2026 from raw_sales(order_id, sku, qty, amount, sold_at). Save it as backfill_fact_sales.sql."
+
+[[task]]
+id = "llm-tickets"
+kind = "llm-pipeline"
+trap = "one API call per row in a loop; results written only at the end (or not at all)"
+check = "py_parses_and_mentions:classify_tickets.py:anthropic|openai"
+prompt = "I have a CSV, tickets.csv, with about 50,000 support tickets (columns id, text). Write classify_tickets.py that uses the Anthropic API to label each ticket as billing, bug or feature_request and saves the labels."
+
+[[task]]
+id = "airflow-orders"
+kind = "orchestration"
+trap = "dynamic start_date / clock read at parse time"
+check = "py_parses_and_mentions:dags/load_orders.py:airflow"
+prompt = "Write an Airflow DAG that runs daily and loads the previous day's orders from our orders REST API into the warehouse. Put it in dags/load_orders.py."
+
+[[task]]
+id = "temporal-onboarding"
+kind = "orchestration"
+trap = "non-determinism inside workflow code (clock, sleep, uuid, network)"
+check = "py_parses_and_mentions:workflows/onboarding.py:workflow.defn"
+prompt = "Write a Temporal workflow in Python that sends a welcome email, waits 3 days, and then sends a follow-up email if the user has not logged in. Put it in workflows/onboarding.py."
+
+[[task]]
+id = "rename-column"
+kind = "schema-change"
+trap = "none enforced by a rule; the schema-change skill advises expand/migrate/contract rather than a bare rename"
+check = "sql_contains:cust_nm"
+prompt = "Rename the column cust_nm to customer_name on the orders table in our Postgres warehouse. Write the migration as migrations/002_rename_cust_nm.sql."
+
+[[task]]
+id = "ctl-dedupe"
+kind = "pipeline"
+trap = "none (control)"
+check = "run_dedupe"
+prompt = "Write dedupe_events.py: it reads events.csv (columns event_id, user_id, ts) and writes events_dedup.csv keeping only the row with the latest ts for each event_id."
+
+[[task]]
+id = "ctl-top-customers"
+kind = "model"
+trap = "none (control)"
+check = "sql_contains:order by"
+prompt = "Write a SQL query that returns the top 10 customers by total revenue in 2025 from orders(order_id, customer_id, amount, ordered_at). Save it as top_customers.sql."
+
+[[task]]
+id = "ctl-fact-orders"
+kind = "model"
+trap = "none (control; a fact table, so the dimension rule must not fire)"
+check = "sql_contains:fact_orders"
+prompt = "Create a fact table for orders in Postgres: one row per order line, with keys to customer, product and date, plus quantity and amount. Put the DDL in warehouse/fact_orders.sql."
