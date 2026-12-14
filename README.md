@@ -39,6 +39,14 @@ Three layers, one rule set.
 
 Hooks are a guardrail. CI is the wall. Keep both.
 
+## Direction
+
+Commonality is being built for data engineering work first. More pieces for it will keep being added. The aim is for it to grow, step by step, into something close to a harness for this work: work items, rules, skills, enforcement and checks in one place. That is a direction, not a claim about what exists today.
+
+**Today:** work items from tickets (`kind`, `scope`); rules for dimension tables, backfills, LLM batch jobs and Airflow / Temporal orchestration; skills for modeling, schema change, SQL review, data quality, ticket updates and handoff; hooks and a CI check that enforce them. Claude Code only.
+
+**Next** (tracked in [#13](https://github.com/Mehul-Gupta-SMH/Commonality/issues/13)): a pre-run check on shell commands ([#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15)), a human-only escape hatch ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)), a way out of a lockout ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)), better rule coverage ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19), [#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)), shared rule packs, scope from the ticket ([#4](https://github.com/Mehul-Gupta-SMH/Commonality/issues/4)), and a measurement of whether any of it changes what agents produce ([#10](https://github.com/Mehul-Gupta-SMH/Commonality/issues/10)). PolyQL lineage and CommonMemO memory are ideas on the roadmap; neither is built.
+
 ## Install
 
 Python 3.11+, standard library only.
@@ -208,10 +216,13 @@ A bad rule, skill or overlay prints one line (`commonality: <message>`) and exit
 
 Said plainly, because a guardrail you over-trust is worse than none.
 
-- **A shell command is checked after it runs, not before.** The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). The file is already written by then. It needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
+- **A shell command is checked after it runs, not before.** This is a deliberate choice for now. The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). Checking after lets the agent and the harness see their own result, and shows whether and when they catch it. The file is already written by then. A pre-run check on command strings (a small configurable list) is planned: [#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15). The check needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
+- **Database and other external side effects of shell commands are invisible to it.** The post-run check diffs repo files. `psql -c "CREATE TABLE dim_x ..."`, a migration run or a cloud CLI call changes nothing in the repo, so no rule sees it. See [#16](https://github.com/Mehul-Gupta-SMH/Commonality/issues/16).
 - **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, an edit whose old text cannot be matched) are checked only after.
 - **Checks are heuristics.** The LLM-loop, Airflow and Temporal rules read the Python syntax tree (a call in a loop, a clock read at import, a call in a `@workflow.defn` class), but only by name: they do not follow a call into a helper, and they do not cover other SDKs or languages. The other rules, and these three on a file that does not parse, are regexes. `llm.persist-results` still only looks for some persistence call in the file: it has no way to tell whether that call handles the LLM result. Tighten a rule where a false negative hurts.
-- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
+- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not. In one pilot run an agent did exactly this, following the SCD2 refusal text that mentions disabling the rule ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)).
+- **The hooks fail closed, with no documented way out.** If `commonality` is not on the PATH or the overlay is broken, edits and shell calls are blocked, including the one that would fix it. One real session was locked out this way ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)).
+- **Rule coverage has gaps.** `data.scd2-dimensions` matches `CREATE TABLE` only ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19)), and an unrelated edit to a file that already violates a rule is refused too ([#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)).
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
 - **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
 
