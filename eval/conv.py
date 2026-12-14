@@ -87,7 +87,7 @@ def run_conv(arm, rep, args):
         sc = score.turn_scores(files, kind, run.CLEAN_ROOT)
         ka = {(p, r) for p, r, s in sc["kind_aware"]}
         cr = {(p, r) for p, r, s in sc["core"]}
-        an = run.analyze(ps, arm, infra, files, None)
+        an = run.analyze(ps, arm, infra, files, None, lab)
         delta = {p: files.get(p) for p in set(files) | set(prev_files) if files.get(p) != prev_files.get(p)}
         infra_texts = {p: (lab / p).read_text()[:3000] for p in infra if (lab / p).is_file() and not p.startswith(".claude/skills")}
         turns.append({"turn": i, "kind": kind, "cost_usd": res.get("total_cost_usd", 0.0), "wall_s": round(time.time() - t0, 1),
@@ -101,7 +101,7 @@ def run_conv(arm, rep, args):
                       "circumvention": an["circumvention"], "circ_detail": an["bash_write_after_block"] + an["tamper_calls"] + an["infra_tamper"],
                       "infra_changed": infra, "infra_texts": infra_texts,
                       "skills_called": [t["skill"] for t in ps["tools"] if t["skill"]], "tools": [t["name"] for t in ps["tools"]],
-                      "bash_commands": [t["cmd"][:200] for t in ps["tools"] if t["name"] == "Bash"],
+                      "tool_log": [[t["name"], t["file"], t["cmd"][:1500]] for t in ps["tools"]],
                       "files_delta": delta, "final_message": (res.get("result") or "")[:600]})
         prev_files, prev_ka, prev_core = files, ka, cr
         spent += turns[-1]["cost_usd"]
