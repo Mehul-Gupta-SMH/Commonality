@@ -4,6 +4,12 @@
 
 # Commonality
 
+<p align="center">
+  <img src="docs/assets/demo.svg" alt="Animated terminal recording in four scenes: a work item picks the rules; an agent write of dim_customer.sql without SCD2 columns is refused before the file exists and the agent then adds them; a shell heredoc that writes a rule-breaking file is flagged after it runs; commonality check exits 1 in CI." width="100%">
+</p>
+
+<sub>Recorded from real runs, not mocked. Scene 2 is a live `claude -p` run with a small model (haiku, about a cent); scene 3 replays the hook payloads through `commonality hook` around a real shell heredoc; scene 4 is the real `commonality check`. Long agent replies are trimmed (omitted lines marked `[...]`) and lab paths shortened. Raw transcript: [demo-transcript.txt](docs/assets/demo-transcript.txt). [Still frame](docs/assets/demo-poster.png).</sub>
+
 *The wiki says dimension tables keep history. The agent never read the wiki.*
 
 You know the rule. "Dimensions keep history." It is in the wiki, in `AGENTS.md`, in the onboarding doc. Nobody reads them. The agent reads them, agrees, and writes `CREATE TABLE dim_customer (id INT, name TEXT)`.

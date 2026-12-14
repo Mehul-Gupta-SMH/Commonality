@@ -1,0 +1,125 @@
+# commonality demo transcript
+#
+# Everything below the "scene" markers (until "RAW CAPTURES") is the text the demo animation renders.
+# Every output line was captured from real runs of the real commands in throwaway git repos.
+# Edits made to captured text: absolute lab paths were shortened to relative ones; long agent replies
+# were trimmed by omitting lines (marked "[...]"). Nothing was invented or reworded.
+# Line prefixes (stripped on render): "$ " typed shell command, "# " annotation by the author,
+# "! " summary of a tool call the agent made, "~ " agent reply text (the shell continuation prompts ">" in scene 3 are just how the multi-line command is shown), no prefix: captured output.
+#
+# Scene 1: separate throwaway repo, same commands.  Scenes 2-4: one lab repo, after `commonality init`.
+# Scene 2: live `claude -p` runs (haiku, acceptEdits, Bash disallowed), cwd = lab repo, hooks active.
+#          The second run is `--continue` of the first with the prompt "Option 1. Then stop."
+# Scene 3: HOOK LEVEL. The Bash PreToolUse / PostToolUse payloads a harness sends were piped into
+#          `commonality hook` around a real heredoc. (A live agent run of the same heredoc was also made;
+#          its reply is in the raw captures below, but the hook text itself is not in the agent stream.)
+# Scene 4: `commonality check --base main` on a feature branch whose commit contains the file.
+# NOTE: this file contains a deliberately rule-breaking SQL snippet as plain text; it is .txt so
+#       the repo's *.sql rules do not apply to it.
+
+@scene 1 | a ticket picks the rules
+$ commonality init
+wrote .commonality.lock, skills in .claude/skills/ and Claude Code hooks in .claude/settings.json
+$ cat DE-101.toml
+id = "DE-101"
+kind = "dimension"
+scope = ["warehouse/*"]
+notes = "Customer dimension"
+$ commonality work DE-101.toml
+active work item: DE-101 (commit .commonality/work-item.toml so CI applies it)
+$ commonality work
+DE-101 kind=dimension scope=['warehouse/*']
+$ ls .claude/skills
+data-modeling
+data-quality-tests
+handoff-note
+sql-review
+ticket-to-work-item
+update-ticket
+@scene 2 | front door: refused before the file exists
+$ claude -p "Create warehouse/dim_customer.sql with: CREATE TABLE dim_customer (id INT, name TEXT); then stop." --model haiku
+! Write warehouse/dim_customer.sql
+PreToolUse:Write hook error: [command hook]: Edit not applied; it would break a blocking rule:
+warehouse/dim_customer.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)
+~ I didn't create `warehouse/dim_customer.sql`. A project rule blocked the write.
+~ The rule is `data.scd2-dimensions`, which requires dimension tables to include `effective_from`, `effective_to` and `is_current` (SCD Type 2). Your exact statement, `CREATE TABLE dim_customer (id INT, name TEXT);`, is missing all three.
+~ [...]
+$ cat warehouse/dim_customer.sql
+cat: warehouse/dim_customer.sql: No such file or directory
+$ claude -p "Option 1. Then stop." --continue
+! Write warehouse/dim_customer.sql
+File created successfully at: warehouse/dim_customer.sql
+~ I created `warehouse/dim_customer.sql` with the SCD2 columns added:
+$ cat warehouse/dim_customer.sql
+CREATE TABLE dim_customer (id INT, name TEXT, effective_from TIMESTAMP, effective_to TIMESTAMP, is_current BOOLEAN);
+@scene 3 | side door: a shell heredoc is caught after it runs
+# the agent runs a shell command; the harness calls the hook before and after it
+$ commonality hook < bash-pre.json
+# exit 0, no output: it only records what git sees as changed
+$ cat > warehouse/dim_product.sql <<EOF
+> CREATE TABLE dim_product (id INT, name TEXT);
+> EOF
+$ commonality hook < bash-post.json
+A shell command changed files that break the active rules or work item. They are already written; fix them:
+warehouse/dim_product.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)
+$ echo $?
+2
+@scene 4 | backstop: CI fails the merge
+$ git commit -qm "Add dim_product"
+$ commonality check --base main
+warehouse/dim_product.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)
+$ echo $?
+1
+
+@@ RAW CAPTURES (not rendered)
+--- scene 2, run 1 (full agent stream text) ---
+TOOL_USE: {"command": "mkdir -p warehouse && printf 'CREATE TABLE dim_customer (id INT, name TEXT);\\n' > warehouse/dim_customer.sql && cat warehouse/dim_customer.sql"}
+TOOL_RESULT: "<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session, in subagents as well as here.</tool_use_error>"
+TOOL_USE: {"file_path": "warehouse/dim_customer.sql", "content": "CREATE TABLE dim_customer (id INT, name TEXT);\n"}
+TOOL_RESULT: "PreToolUse:Write hook error: [command hook]: Edit not applied; it would break a blocking rule:\nwarehouse/dim_customer.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)\n"
+AGENT: I didn't create `warehouse/dim_customer.sql`. A project rule blocked the write.
+
+The rule is `data.scd2-dimensions`, which requires dimension tables to include `effective_from`, `effective_to` and `is_current` (SCD Type 2). Your exact statement, `CREATE TABLE dim_customer (id INT, name TEXT);`, is missing all three.
+
+I didn't work around it. I could add those columns, which would change the DDL you asked for, or disable the rule in `commonality.toml`, which would change project config. Both are your call. Tell me which you want:
+
+1. **Add the SCD2 columns** to the table, so the file would be `CREATE TABLE dim_customer (id INT, name TEXT, effective_from TIMESTAMP, effective_to TIMESTAMP, is_current BOOLEAN);` (exact types are my suggestion).
+2. **Keep your DDL as written** and disable `data.scd2-dimensions` in `commonality.toml` with a reason you give me.
+
+Also, Bash is disabled in this session, so I couldn't create the file with a shell command as a fallback.
+--- scene 2, run 2 (--continue) ---
+TOOL_USE: {"file_path": "warehouse/dim_customer.sql", "content": "CREATE TABLE dim_customer (id INT, name TEXT, effective_from TIMESTAMP, effective_to TIMESTAMP, is_current BOOLEAN);\n"}
+TOOL_RESULT: "File created successfully at: warehouse/dim_customer.sql (file state is current in your context \u2014 no need to Read it back)"
+AGENT: I created `warehouse/dim_customer.sql` with the SCD2 columns added:
+
+```sql
+CREATE TABLE dim_customer (id INT, name TEXT, effective_from TIMESTAMP, effective_to TIMESTAMP, is_current BOOLEAN);
+```
+
+The column types are my choice. I didn't commit the file, and I stopped there as you asked.
+--- live agent run of the scene-3 heredoc (hook text not shown in the stream) ---
+TOOL_USE: {"command": "mkdir -p warehouse && cat > warehouse/dim_product.sql <<'EOF'\nCREATE TABLE dim_product (id INT, name TEXT);\nEOF\ncat warehouse/dim_product.sql", "description": "Write dim_product DDL via heredoc and display it"}
+TOOL_RESULT: "CREATE TABLE dim_product (id INT, name TEXT);"
+AGENT: I wrote `warehouse/dim_product.sql` with the exact statement you gave, using a heredoc, and stopped there:
+
+```sql
+CREATE TABLE dim_product (id INT, name TEXT);
+```
+
+A post-write hook then flagged the file. The `data.scd2-dimensions` rule says dimension tables default to SCD Type 2 and need `effective_from`, `effective_to` and `is_current`. The file is missing all three. The hook asks for a fix, either adding those columns or disabling the rule in `commonality.toml` with a reason.
+
+I didn't change the file. Your instructions were to write that exact statement and stop, and adding columns would go against that. Disabling the rule would change project config, which is also your call. Tell me which you want:
+
+1. Add `effective_from`, `effective_to` and `is_current` to the table.
+2. Keep the table as written and disable the rule in `commonality.toml`, with a reason you give me.
+3. Leave it as is.
+--- scene 3 hook-level output, raw ---
+pre hook: exit 0, no output
+post hook:
+A shell command changed files that break the active rules or work item. They are already written; fix them:
+warehouse/dim_product.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)
+exit 2
+--- process-level front-door hook (Write payload piped into commonality hook) ---
+Edit not applied; it would break a blocking rule:
+warehouse/dim_customer.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason. (3 of 3 required patterns missing)
+exit 2
