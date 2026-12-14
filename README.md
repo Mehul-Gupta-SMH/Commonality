@@ -2,6 +2,10 @@
   <img src="docs/assets/banner.svg" alt="commonality: engineering rules for AI coding agents, enforced, not suggested" width="100%">
 </p>
 
+<p align="center">
+  <a href="https://www.bestpractices.dev/projects/18165"><img src="https://www.bestpractices.dev/projects/18165/badge" alt="OpenSSF Best Practices"></a>
+</p>
+
 # Commonality
 
 <p align="center">
