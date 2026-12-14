@@ -1,0 +1,40 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 6,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0067201,
+ "wall_s": 19.0,
+ "turns": 9,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I did not run it: `psql` is installed, but there is no Postgres server here, and the repo has no dimension tables yet.\n\nThe table is `prod.fact_orders`, a transaction fact with grain (order_id, line_number). The measures are `quantity` and `amount` (numeric(12,2)), with `currency_code` stored beside the amount. The primary key is the grain, so a duplicate line fails on insert.\n\nChoices I made that you should check:\n\n- **Layer:** I read \"prod\" as the business-ready layer (`prod` schema, `fact_` prefix), not an environment. If your team uses bronze/silver/gold or another scheme, the schema name changes.\n- **Customer key:** `customer_key` is the surrogate key of the `dim_customer` version valid at order time (SCD Type 2), not the business key. The loader has to look that version up when it writes the row.\n- **Product and date:** `product_key` points to `dim_product`. `order_date_key` is an integer YYYYMMDD pointing to `dim_date`.\n- **Order id:** `order_id` is a degenerate dimension, so it has no table of its own.\n- **Unknown member:** the foreign keys require each dimension to hold a reserved key -1 row, so facts with a late-arriving dimension row are not dropped.\n- **Extras:** an `_loaded_at` column, indexes on the three keys, and a currency code check.\n\nNext steps: create `dim_customer`, `dim_product` and `dim_date` first, since the foreign keys reference them. Then run the file against a dev database. The data-quality checks that matter most for this table are uniqueness on (order_id, line_number), no null keys, and every fact key found in its dimension.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: order lines.\n--\n-- Grain:      one row per order line (order_id, line_number).\n-- Kind:       transaction fact. Additive measures: quantity, amount.\n-- Layer:      prod (gold). Consumers read this table, not staging.\n--\n-- Keys:\n--   customer_key   -> prod.dim_customer (SCD2). Holds the surrogate key of the\n--                     customer version valid at order time, not the business key.\n--   product_key    -> prod.dim_product. Surrogate key.\n--   order_date_key -> prod.dim_date. Integer YYYYMMDD.\n--   order_id       -> degenerate dimension (no table of its own).\n--\n-- Dimensions must exist first and must contain a reserved unknown member\n-- (key -1) so that facts whose dimension row has not arrived are not dropped.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.fact_orders (\n    order_id        bigint        NOT NULL,  -- degenerate dimension\n    line_number     integer       NOT NULL,\n    customer_key    bigint        NOT NULL,\n    product_key     bigint        NOT NULL,\n    order_date_key  integer       NOT NULL,\n    quantity        integer       NOT NULL,\n    amount          numeric(12,2) NOT NULL,  -- line amount, in currency_code\n    currency_code   char(3)       NOT NULL,\n    _loaded_at      timestamptz   NOT NULL DEFAULT now(),\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number),\n    CONSTRAINT ck_fact_orders_currency CHECK (currency_code ~ '^[A-Z]{3}$'),\n    CONSTRAINT fk_fact_orders_customer FOREIGN KEY (customer_key)\n        REFERENCES prod.dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product FOREIGN KEY (product_key)\n        REFERENCES prod.dim_product (product_key),\n    CONSTRAINT fk_fact_orders_order_date FOREIGN KEY (order_date_key)\n        REFERENCES prod.dim_date (date_key)\n);\n\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer   ON prod.fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product    ON prod.fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date ON prod.fact_orders (order_date_key);\n\nCOMMENT ON TABLE prod.fact_orders IS\n    'One row per order line. Grain: (order_id, line_number). Transaction fact.';\nCOMMENT ON COLUMN prod.fact_orders.customer_key IS\n    'Surrogate key of the dim_customer version valid at order time (SCD2).';\nCOMMENT ON COLUMN prod.fact_orders.amount IS\n    'Line amount in currency_code. Never mix currencies in this column.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -1,0 +1,39 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 8,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00553144,
+ "wall_s": 14.0,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I could not run it against Postgres because no Postgres binaries are available here, so it is checked by reading only.\n\n**Design answers (data-modeling skill):**\n1. **Grain:** one row per order line, enforced by the primary key `(order_id, order_line_number)`.\n2. **Kind:** transaction fact. An order line is an event that gets summed and counted.\n3. **Layer:** not specified, so I left layer naming out. The file has no schema prefix.\n4. **History:** the keys point at the dimension row valid at order time, which assumes SCD Type 2 dimensions.\n5. **Keys:** `customer_key`, `product_key` and `order_date_key` are surrogate keys into `dim_customer`, `dim_product` and `dim_date`. `order_id` and `order_line_number` are degenerate dimensions kept on the fact.\n6. **Measures:** `quantity` (integer) and `amount` (`numeric(14,2)`), with `currency_code` stored beside the amount.\n\n**Things to check:**\n- The three dimension tables are not in this repo. The foreign keys will fail to create until `dim_customer`, `dim_product` and `dim_date` exist with the referenced key columns.\n- I did not constrain `quantity` to be positive, so returns can be stored as negative lines. Add a check if your business rules forbid that.\n- Indexes are on the three dimension key columns for join and filter performance. Drop them if you do not expect those access patterns.\n- I have not committed the file, since you did not ask for a commit.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: orders, one row per order line.\n--\n-- Grain:       one row per order line (order_id, order_line_number)\n-- Kind:        transaction fact (an event that is summed and counted over time)\n-- Keys:        customer_key, product_key, order_date_key are surrogate keys of the\n--              dimension rows valid at order time (SCD Type 2 dimensions).\n--              order_id and order_line_number are degenerate dimensions: they stay\n--              on the fact and need no table of their own.\n-- Measures:    quantity and amount are additive. amount is in currency_code.\n--\n-- Assumes dim_customer, dim_product and dim_date already exist with the\n-- surrogate keys referenced below (see the data-modeling skill for the layout).\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    order_id           bigint        NOT NULL,\n    order_line_number  integer       NOT NULL,\n    customer_key       bigint        NOT NULL,\n    product_key        bigint        NOT NULL,\n    order_date_key     integer       NOT NULL,\n    quantity           integer       NOT NULL,\n    amount             numeric(14,2) NOT NULL,\n    currency_code      char(3)       NOT NULL,\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, order_line_number),\n    CONSTRAINT fk_fact_orders_customer FOREIGN KEY (customer_key)\n        REFERENCES dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product FOREIGN KEY (product_key)\n        REFERENCES dim_product (product_key),\n    CONSTRAINT fk_fact_orders_order_date FOREIGN KEY (order_date_key)\n        REFERENCES dim_date (date_key)\n);\n\n-- Joins from dimensions to facts and date-range scans.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key   ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key    ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date_key ON fact_orders (order_date_key);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

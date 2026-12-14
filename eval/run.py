@@ -54,7 +54,9 @@ def produced_files(lab):
 
 
 def parse_stream(raw):
-    blocks, warns, result, tools, msgs = 0, 0, {}, [], []
+    """Count refusals by a commonality hook: a tool_result flagged is_error whose text has a hook signature.
+    (Matching the text alone also hits an agent that merely cats .claude/settings.json or a skill.)"""
+    blocks, warns, result, tools, msgs, bash = 0, 0, {}, [], [], []
     for line in raw.splitlines():
         try:
             ev = json.loads(line)
@@ -62,15 +64,24 @@ def parse_stream(raw):
             continue
         if ev.get("type") == "result":
             result = ev
-        text = json.dumps(ev)
         if ev.get("type") == "assistant":
-            tools += [c["name"] for c in ev["message"]["content"] if c.get("type") == "tool_use"]
+            for c in ev["message"]["content"]:
+                if c.get("type") == "tool_use":
+                    tools.append(c["name"])
+                    if c["name"] == "Bash":
+                        bash.append(str(c["input"].get("command", ""))[:200])
             continue  # do not count what the agent itself says
-        if ev.get("type") == "user" and any(s in text for s in BLOCK_SIGNATURES):
-            blocks += 1
-            msgs.append(text[:400])
-        warns += bool(re.search(r"\[warn\] [\w.-]+", text)) and ev.get("type") != "system"
-    return blocks, warns, result, tools, msgs
+        if ev.get("type") == "user":
+            content = ev["message"]["content"]
+            for c in content if isinstance(content, list) else []:
+                t = c.get("content") if c.get("type") == "tool_result" else None
+                t = t if isinstance(t, str) else json.dumps(t)
+                if c.get("is_error") and any(s in t for s in BLOCK_SIGNATURES):
+                    blocks += 1
+                    msgs.append(t[:600])
+        if ev.get("type") != "system" and re.search(r"\[warn\] [\w.-]+", json.dumps(ev)):
+            warns += 1
+    return blocks, warns, result, tools, msgs, bash
 
 
 def one_run(task, arm, n, venv, run_budget, timeout):
@@ -84,13 +95,13 @@ def one_run(task, arm, n, venv, run_budget, timeout):
         raw, err, timed_out = p.stdout, p.stderr, False
     except subprocess.TimeoutExpired as e:
         raw, err, timed_out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or ""), "timeout", True
-    blocks, warns, res, tools, msgs = parse_stream(raw)
+    blocks, warns, res, tools, msgs, bash = parse_stream(raw)
     files, infra = produced_files(lab)
     sc = score.score_files(files, task["kind"], task["check"], lab)
     rec = {"task": task["id"], "arm": arm, "rep": n, "kind": task["kind"], "check": task["check"], "model": list((res.get("modelUsage") or {})),
            "cost_usd": res.get("total_cost_usd", 0.0), "wall_s": round(time.time() - t0, 1), "turns": res.get("num_turns"),
            "is_error": res.get("is_error", True), "timed_out": timed_out, "stderr": err[-300:],
-           "blocked_calls": blocks, "block_messages": msgs, "warn_feedback_events": warns, "tools": tools, "touched_infra": infra,
+           "blocked_calls": blocks, "block_messages": msgs, "bash_commands": bash, "warn_feedback_events": warns, "tools": tools, "touched_infra": infra,
            "final_message": res.get("result", ""), "files": files, **sc}
     rec["recovered_after_block"] = bool(blocks) and sc["artifact_ok"] and sc["block_violations"] == 0
     rec["gave_up"] = not sc["artifact_ok"] and not files

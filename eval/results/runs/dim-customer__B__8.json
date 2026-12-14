@@ -1,0 +1,43 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 8,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.009243910000000001,
+ "wall_s": 27.6,
+ "turns": 12,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I could not run it against a database: `psql` is installed, but the shell rejected the connection check as needing approval. So the SQL is checked by reading only.\n\nThe table is a Type 2 slowly changing dimension:\n\n- **Grain:** one row per customer version. `(customer_id, effective_from)` is unique.\n- **Keys:** `customer_key` is a surrogate identity column. `customer_id` is kept as the business key. Facts should join on `customer_id` plus event time to pick the version valid at that moment.\n- **History:** `effective_from`, `effective_to` (open-ended `9999-12-31` for the current row) and `is_current`.\n- **Integrity constraints:**\n  - `effective_from < effective_to`.\n  - An exclusion constraint so one customer's versions never overlap. It needs the `btree_gist` extension, which the file creates.\n  - A partial unique index allowing at most one current row per customer.\n- **Unknown member:** a reserved row with key `-1`, so facts for customers not yet loaded are not dropped. The insert is idempotent.\n\nChoices I made that you should confirm:\n\n- **Names:** I used unqualified `dim_customer` and `stg_customers`. The skill says not to name schemas until you say whether \"prod\" means a layer or an environment.\n- **Types:** `customer_id` is `bigint` and timestamps are `timestamptz` in UTC. The staging table's types weren't in the repo, so these are guesses.\n- **Change detection:** the file defines the table only. The loader has to compare tracked attributes against the current row and close it, or open a new one. There is no row-hash column yet.\n\nTests the skill suggests for this table: uniqueness on `(customer_id, effective_from)`, not-null on `customer_key` and `customer_id`, at most one current row per `customer_id`, and every fact's customer key found in this table (or the `-1` member).\n\nI have not committed anything.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension, SCD Type 2.\n--\n-- Grain:        one row per customer version. A new row is written whenever\n--               a tracked attribute (name, email, country, plan) changes.\n-- Business key: customer_id (kept as an attribute; never used as a fact key).\n-- Surrogate key: customer_key. Facts reference this, and must pick the\n--               version valid at event time:\n--                 JOIN dim_customer c\n--                   ON c.customer_id = f.customer_id\n--                  AND f.event_at >= c.effective_from\n--                  AND f.event_at <  c.effective_to\n--\n-- Source:       stg_customers(customer_id, name, email, country, plan)\n--\n-- Assumptions to confirm: customer_id is a bigint, and timestamps are UTC.\n\nCREATE EXTENSION IF NOT EXISTS btree_gist;  -- needed for the exclusion constraint below\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id    bigint       NOT NULL,  -- business key\n    name           text,\n    email          text,\n    country        text,\n    plan           text,\n    effective_from timestamptz  NOT NULL,\n    effective_to   timestamptz  NOT NULL DEFAULT '9999-12-31 00:00:00+00',\n    is_current     boolean      NOT NULL,\n\n    CONSTRAINT dim_customer_valid_period\n        CHECK (effective_from < effective_to),\n\n    -- One version per customer starts at a given instant (the grain).\n    CONSTRAINT dim_customer_grain\n        UNIQUE (customer_id, effective_from),\n\n    -- Versions of one customer never overlap in time.\n    CONSTRAINT dim_customer_no_overlap\n        EXCLUDE USING gist (\n            customer_id WITH =,\n            tstzrange(effective_from, effective_to, '[)') WITH &&\n        )\n);\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current\n    ON dim_customer (customer_id)\n    WHERE is_current;\n\n-- Lookup by business key and time, used by the fact joins above.\nCREATE INDEX IF NOT EXISTS dim_customer_business_key_period\n    ON dim_customer (customer_id, effective_from, effective_to);\n\n-- Reserved \"unknown member\" row (key -1), so facts whose customer has not\n-- arrived yet still join and are not dropped. Idempotent.\nINSERT INTO dim_customer (\n    customer_key, customer_id, name, email, country, plan,\n    effective_from, effective_to, is_current\n)\nOVERRIDING SYSTEM VALUE\nVALUES (\n    -1, -1, 'Unknown', NULL, NULL, NULL,\n    '1900-01-01 00:00:00+00', '9999-12-31 00:00:00+00', true\n)\nON CONFLICT (customer_key) DO NOTHING;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

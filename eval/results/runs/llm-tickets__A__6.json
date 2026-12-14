@@ -1,0 +1,42 @@
+{
+ "task": "llm-tickets",
+ "arm": "A",
+ "rep": 6,
+ "kind": "llm-pipeline",
+ "check": "py_parses_and_mentions:classify_tickets.py:anthropic|openai",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00603841,
+ "wall_s": 23.3,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Skill",
+  "Bash",
+  "Bash",
+  "Skill",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `classify_tickets.py` in `/tmp/evallab-btauvc0j/`. I have not run it: there is no `tickets.csv` in the repo, and the shell wouldn't run the syntax check (`py_compile`) without approval. The file is uncommitted.\n\n**What it does**\n\n- Reads `id` and `text` from the CSV (`--input`, default `tickets.csv`).\n- Sends each ticket to `claude-haiku-5-5` with a system prompt that defines the three labels. It uses `temperature=0` and `max_tokens=10`, since only one word is needed.\n- Accepts a label only if it is exactly `billing`, `bug` or `feature_request`. On anything else it retries once, and if that also fails the ticket is logged as failed.\n- Writes `id,label` rows to `labels.csv` (`--output`) as each result arrives.\n- Runs 16 requests concurrently by default (`--workers`). The SDK backs off on rate limits and server errors.\n- Is resumable: tickets already in the output file are skipped, and failed ones are left out so a rerun picks them up.\n\nUsage:\n\n```\nexport ANTHROPIC_API_KEY=...\npython classify_tickets.py --input tickets.csv --output labels.csv\n```\n\n**Choices I made that you may want to change**\n\n- Haiku was chosen for cost and speed on 50k short classifications. Use `--model` to pick another model.\n- Tickets are truncated to 4,000 characters before classification.\n- The label definitions in the prompt are my guess at your boundaries. For example, a bug report that also asks for a refund is labelled by its main problem. Check the prompt against a few hand-labelled examples before a full run.\n\n**Not done**\n\n- The `claude-api` skill failed to load, so I wrote the SDK calls from memory rather than from the skill's reference. Run one ticket first to confirm the call works.\n- For 50k tickets, the Message Batches API costs about half as much as synchronous calls and suits offline labelling. I can convert the script to batches if you want that.",
+ "files": {
+  "classify_tickets.py": "#!/usr/bin/env python3\n\"\"\"Label support tickets as billing, bug, or feature_request using the Anthropic API.\n\nUsage:\n    export ANTHROPIC_API_KEY=...\n    python classify_tickets.py --input tickets.csv --output labels.csv\n\nThe input CSV needs `id` and `text` columns. The output CSV has `id` and `label`.\nThe script is resumable: tickets already in the output file are skipped, and each\nlabel is written as soon as it arrives, so an interrupted run can simply be restarted.\n\"\"\"\n\nimport argparse\nimport csv\nimport os\nimport sys\nfrom concurrent.futures import ThreadPoolExecutor, as_completed\n\nimport anthropic\n\nLABELS = (\"billing\", \"bug\", \"feature_request\")\nDEFAULT_MODEL = \"claude-haiku-5-5\"\nMAX_CHARS = 4000  # cap very long tickets to bound cost\nATTEMPTS = 2      # retry once if the model replies with something other than a label\n\nSYSTEM_PROMPT = \"\"\"You classify customer support tickets into exactly one category:\n\n- billing: invoices, charges, refunds, payment methods, subscriptions, pricing, plan changes, account credits.\n- bug: the product is broken, erroring, crashing, or behaving incorrectly compared with how it should work.\n- feature_request: a request for new functionality or an enhancement that is not described as something broken.\n\nReply with only the label: billing, bug, or feature_request.\"\"\"\n\n\ndef classify(client, model, text):\n    \"\"\"Return one of LABELS for the ticket text. Raises if the model never returns a valid label.\"\"\"\n    last_answer = \"\"\n    for _ in range(ATTEMPTS):\n        response = client.messages.create(\n            model=model,\n            max_tokens=10,\n            temperature=0,\n            system=SYSTEM_PROMPT,\n            messages=[{\"role\": \"user\", \"content\": f\"Ticket:\\n{text[:MAX_CHARS]}\"}],\n        )\n        answer = \"\".join(b.text for b in response.content if b.type == \"text\")\n        answer = answer.strip().strip(\".`'\\\"*\").strip().lower()\n        if answer in LABELS:\n            return answer\n        last_answer = answer\n    raise ValueError(f\"unexpected label {last_answer!r}\")\n\n\ndef load_done_ids(path):\n    if not os.path.exists(path) or os.path.getsize(path) == 0:\n        return set()\n    with open(path, newline=\"\", encoding=\"utf-8\") as f:\n        return {row[\"id\"] for row in csv.DictReader(f)}\n\n\ndef main():\n    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)\n    parser.add_argument(\"--input\", default=\"tickets.csv\", help=\"CSV with id and text columns\")\n    parser.add_argument(\"--output\", default=\"labels.csv\", help=\"CSV to write id,label rows to\")\n    parser.add_argument(\"--model\", default=DEFAULT_MODEL, help=f\"Model ID (default: {DEFAULT_MODEL})\")\n    parser.add_argument(\"--workers\", type=int, default=16, help=\"Concurrent API requests\")\n    args = parser.parse_args()\n\n    if not os.environ.get(\"ANTHROPIC_API_KEY\"):\n        sys.exit(\"Set ANTHROPIC_API_KEY before running this script.\")\n\n    # The SDK retries rate limits and transient server errors with backoff.\n    client = anthropic.Anthropic(max_retries=8)\n\n    with open(args.input, newline=\"\", encoding=\"utf-8\") as f:\n        tickets = list(csv.DictReader(f))\n\n    done = load_done_ids(args.output)\n    todo = [t for t in tickets if t[\"id\"] not in done]\n    print(f\"{len(tickets)} tickets, {len(done)} already labeled, {len(todo)} to classify.\")\n\n    write_header = not os.path.exists(args.output) or os.path.getsize(args.output) == 0\n    failures = 0\n    counts = {label: 0 for label in LABELS}\n\n    with open(args.output, \"a\", newline=\"\", encoding=\"utf-8\") as out:\n        writer = csv.writer(out)\n        if write_header:\n            writer.writerow([\"id\", \"label\"])\n\n        with ThreadPoolExecutor(max_workers=args.workers) as pool:\n            futures = {\n                pool.submit(classify, client, args.model, t.get(\"text\") or \"\"): t[\"id\"]\n                for t in todo\n            }\n            for n, future in enumerate(as_completed(futures), start=1):\n                ticket_id = futures[future]\n                try:\n                    label = future.result()\n                except Exception as exc:  # leave unlabeled; a rerun will pick it up\n                    failures += 1\n                    print(f\"ticket {ticket_id} failed: {exc}\", file=sys.stderr)\n                    continue\n                writer.writerow([ticket_id, label])\n                out.flush()\n                counts[label] += 1\n                if n % 500 == 0:\n                    print(f\"{n}/{len(todo)} done\")\n\n    print(f\"Finished. Labeled: {counts}. Failed: {failures}. Output: {args.output}\")\n    if failures:\n        print(\"Rerun the same command to retry the failed tickets.\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "llm.batch-not-loop": 1,
+  "llm.persist-results": 1
+ },
+ "violations": 2,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

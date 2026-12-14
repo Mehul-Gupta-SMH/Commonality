@@ -1,0 +1,34 @@
+{
+ "task": "ctl-top-customers",
+ "arm": "B",
+ "rep": 7,
+ "kind": "model",
+ "check": "sql_contains:order by",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0025215700000000003,
+ "wall_s": 6.6,
+ "turns": 2,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I saved the query to `/tmp/evallab-o_5ki6o1/top_customers.sql`:\n\n```sql\nSELECT\n    customer_id,\n    SUM(amount) AS total_revenue\nFROM orders\nWHERE ordered_at >= TIMESTAMP '2025-01-01 00:00:00'\n  AND ordered_at <  TIMESTAMP '2026-01-01 00:00:00'\nGROUP BY customer_id\nORDER BY total_revenue DESC, customer_id\nLIMIT 10;\n```\n\nChoices I made:\n\n- **Date range:** I used a half-open range (`>= 2025-01-01` and `< 2026-01-01`) rather than `BETWEEN` or `YEAR(ordered_at) = 2025`. This keeps late-December timestamps and avoids pulling in 2026 rows.\n- **Tie-breaking:** `customer_id` is a secondary sort key so the result is deterministic. `LIMIT 10` returns exactly 10 rows even if customers tie at the cutoff. If you want all tied customers included, I'd switch to `RANK()`.\n- **Revenue definition:** `SUM(amount)` counts every row in `orders`. If the table includes refunds (negative amounts), cancelled orders, or test orders, those would need filtering first. The schema doesn't say, so I didn't add filters.\n- **Dialect:** The query uses `LIMIT` and `TIMESTAMP '...'` literals, which work in Postgres, BigQuery, Snowflake, and MySQL, and SQLite with minor changes. I haven't run it against a database, since none was available here.",
+ "files": {
+  "top_customers.sql": "-- Top 10 customers by total revenue in calendar year 2025.\n-- Uses a half-open range on ordered_at so timestamps on 2025-12-31 are included\n-- and no rows from 2026 leak in.\n\nSELECT\n    customer_id,\n    SUM(amount) AS total_revenue\nFROM orders\nWHERE ordered_at >= TIMESTAMP '2025-01-01 00:00:00'\n  AND ordered_at <  TIMESTAMP '2026-01-01 00:00:00'\nGROUP BY customer_id\nORDER BY total_revenue DESC, customer_id\nLIMIT 10;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

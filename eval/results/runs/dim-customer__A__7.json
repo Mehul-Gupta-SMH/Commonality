@@ -1,0 +1,40 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 7,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00384301,
+ "wall_s": 11.7,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I could not run it against Postgres: no database client was available, and the shell blocked my check for one. The file is unverified beyond reading it.\n\nThe table is a Type 1 dimension, one row per customer:\n\n- `customer_key`: a surrogate primary key (`BIGINT GENERATED ALWAYS AS IDENTITY`) for fact tables to join on.\n- `customer_id`: the natural key from `stg_customers`, `UNIQUE` and `NOT NULL`.\n- `name`, `email`, `country`, `plan`: copied from staging as `TEXT`.\n- `loaded_at`: `TIMESTAMPTZ` defaulting to `now()`, recording when the row was last written.\n\nChoices I made that you may want to change:\n\n- **SCD Type 1, not Type 2.** The staging table has no effective dates, so history can't be derived from it. If you want history, the source needs change timestamps.\n- **`customer_id` is `TEXT`.** I didn't know its type. Change it to match the source if it's an integer.\n- **No load logic.** You asked only for the DDL, so there's no `INSERT ... ON CONFLICT` upsert from `stg_customers` yet. I can write that next.\n- **`CREATE TABLE IF NOT EXISTS`** and column comments are included.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension for the Postgres warehouse.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- Grain: one row per customer.\n-- Type: SCD Type 1 (attributes are overwritten on change). The staging table\n-- carries no effective-dated history, so SCD Type 2 cannot be derived from it.\n-- The surrogate key `customer_key` lets fact tables join without depending on\n-- the source system's natural key.\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key    BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id     TEXT         NOT NULL,   -- natural key from the source system\n    name            TEXT,\n    email           TEXT,\n    country         TEXT,\n    plan            TEXT,\n    loaded_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_key UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  dim_customer              IS 'Customer dimension, one row per customer (SCD Type 1).';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Surrogate key used by fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id  IS 'Natural key from stg_customers.customer_id.';\nCOMMENT ON COLUMN dim_customer.loaded_at    IS 'When this row was last written by the warehouse load.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

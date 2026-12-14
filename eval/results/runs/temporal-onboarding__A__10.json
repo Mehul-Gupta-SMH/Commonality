@@ -1,0 +1,38 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "A",
+ "rep": 10,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00534267,
+ "wall_s": 17.9,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the workflow to `workflows/onboarding.py`. I did not run it: the sandbox refused the syntax check (`python3 -m py_compile`), and I didn't retry it. I checked the code by reading it and it has not been run against Temporal.\n\nThe file contains:\n\n- **`OnboardingWorkflow.run`** takes an `OnboardingInput(user_id, email)` and does the following:\n  1. Sends the welcome email.\n  2. Waits 3 days with `workflow.sleep`, a durable timer that survives worker restarts.\n  3. Checks `has_logged_in(user_id)`. If the user has logged in, it returns `False`.\n  4. Otherwise it sends the follow-up email and returns `True`.\n- **Three activities**: `send_welcome_email`, `has_logged_in`, and `send_follow_up_email`. Each has a `TODO` where your email provider or user store goes.\n- Each activity call has a 30-second `start_to_close_timeout`. Temporal's default retry policy applies.\n\nThings to know before you use it:\n\n- **`has_logged_in` raises `NotImplementedError` until you wire it up.** I chose that over returning `False`, because a stub that returns `False` would send follow-ups to everyone.\n- The repo was empty, so I didn't follow any existing conventions. The file imports `temporalio`, which you'll need to install (`pip install temporalio`).\n- I did not commit anything. `workflows/` is untracked.\n- To run it, you still need a worker that registers `OnboardingWorkflow` and the three activities, plus a client that starts the workflow. I didn't write those.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: send a welcome email, wait 3 days, then send a\nfollow-up email if the user has still not logged in.\"\"\"\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\n\nACTIVITY_TIMEOUT = timedelta(seconds=30)\nFOLLOW_UP_DELAY = timedelta(days=3)\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n@activity.defn\nasync def send_welcome_email(user: OnboardingInput) -> None:\n    # TODO: call your email provider here.\n    activity.logger.info(\"Sent welcome email to user %s\", user.user_id)\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    # TODO: check your user store or auth logs for a login since onboarding began.\n    raise NotImplementedError(\"has_logged_in must be wired to your user store\")\n\n\n@activity.defn\nasync def send_follow_up_email(user: OnboardingInput) -> None:\n    # TODO: call your email provider here.\n    activity.logger.info(\"Sent follow-up email to user %s\", user.user_id)\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, user: OnboardingInput) -> bool:\n        \"\"\"Return True if the follow-up email was sent, False otherwise.\"\"\"\n        await workflow.execute_activity(\n            send_welcome_email,\n            user,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n        )\n\n        # Durable timer: survives worker restarts and costs nothing while waiting.\n        await workflow.sleep(FOLLOW_UP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in,\n            user.user_id,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n        )\n        if logged_in:\n            return False\n\n        await workflow.execute_activity(\n            send_follow_up_email,\n            user,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n        )\n        return True\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

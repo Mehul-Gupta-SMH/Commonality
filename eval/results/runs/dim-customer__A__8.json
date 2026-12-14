@@ -1,0 +1,39 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 8,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00361233,
+ "wall_s": 10.8,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I didn't run it against a database: no Postgres client was available to check, and the shell rejected my check command.\n\nThe table is a Type 1 dimension, so it holds one current row per customer:\n\n- **`customer_key`**: an identity surrogate primary key for joins from fact tables.\n- **`customer_id`**: the source natural key, `UNIQUE` so a reload can't duplicate customers.\n- **`name`, `email`, `country`, `plan`**: the four attributes from `stg_customers`, all nullable because the staging columns don't say otherwise.\n- **`created_at`, `updated_at`**: audit timestamps defaulting to `now()`.\n- **Indexes** on `country` and `plan` for the filters I expect most often.\n\nThe statements are `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS`, so they can be re-run safely.\n\nChoices you may want to change:\n- **Type 1, not SCD Type 2.** Staging holds only current state, so history isn't tracked. If you need plan changes over time, I'd add `valid_from`/`valid_to`/`is_current` columns and drop the unique constraint on `customer_id`.\n- **`customer_id` as `TEXT`.** The staging DDL wasn't in the repo, so I guessed the type. If the source is an integer, change it to match.\n- **No load logic.** The file contains only the table DDL. The upsert from `stg_customers` (`INSERT ... ON CONFLICT (customer_id) DO UPDATE`) is a separate step I can add if you want it.\n\nI haven't committed anything.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension (Type 1: one current row per customer).\n-- Source: stg_customers(customer_id, name, email, country, plan)\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key\n    customer_id    TEXT        NOT NULL,                             -- natural key from source\n    name           TEXT,\n    email          TEXT,\n    country        TEXT,\n    plan           TEXT,\n    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),\n    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_key UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  dim_customer             IS 'Customer dimension, Type 1 (latest attributes), loaded from stg_customers.';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Warehouse surrogate key.';\nCOMMENT ON COLUMN dim_customer.customer_id  IS 'Natural key from the source system.';\n\nCREATE INDEX IF NOT EXISTS dim_customer_country_idx ON dim_customer (country);\nCREATE INDEX IF NOT EXISTS dim_customer_plan_idx    ON dim_customer (plan);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

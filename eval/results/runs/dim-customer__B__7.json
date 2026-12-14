@@ -1,0 +1,39 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 7,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006789080000000001,
+ "wall_s": 17.4,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I have not run it against a database, because there's no connection string here and I didn't want to point it at a real warehouse.\n\nThe design is a Type 2 (slowly changing) customer dimension, following the repo's data-modeling skill:\n\n- **Grain:** one row per customer per version of its attributes.\n- **Keys:** `customer_key` is an identity surrogate key, and `customer_id` is kept as the business key. Facts should reference `customer_key`.\n- **History:** `effective_from`, `effective_to` (open-ended at `9999-12-31`), and `is_current`.\n- **Constraints:** a check that `effective_to > effective_from`, a unique `(customer_id, effective_from)`, and a partial unique index allowing only one current row per customer.\n- **Unknown member:** a reserved row with key `-1` so facts with a missing customer still join.\n\nThings to check before you load it:\n\n- **Type assumption:** I used `bigint` for `customer_id` because the source type wasn't given. Change it if `stg_customers` uses something else.\n- **Email is personal data:** the skill says to mask or tokenize it in staging if downstream users don't need the raw value. I kept it because you listed it as a column.\n- **No load logic:** the file only creates the table and the unknown row. The MERGE from `stg_customers` that expires changed rows and inserts new versions is still to be written.\n- **Schema prefix:** the name is unqualified, matching the filename you gave. The layer-prefix convention in the skill would suggest a schema such as `prod.dim_customer`. Tell me which you want.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension, SCD Type 2 (one row per customer version).\n--\n-- Grain:        one row per customer per version of its descriptive attributes.\n-- Source:       stg_customers (one row per customer_id, current state).\n-- Surrogate key: customer_key (identity). Facts reference customer_key, never customer_id.\n-- Business key: customer_id (kept as an attribute; not unique in this table).\n-- History:      effective_from / effective_to / is_current. Current row has\n--               effective_to = '9999-12-31' and is_current = true.\n--\n-- Join pattern for facts (point-in-time):\n--   JOIN dim_customer c\n--     ON c.customer_id = f.customer_id\n--    AND f.event_date >= c.effective_from\n--    AND f.event_date <  c.effective_to\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key    integer     GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id     bigint      NOT NULL,              -- business key from source\n    name            text,\n    email           text,                              -- personal data; see note below\n    country         text,\n    plan            text,\n    effective_from  timestamptz NOT NULL,\n    effective_to    timestamptz NOT NULL DEFAULT TIMESTAMPTZ '9999-12-31 00:00:00+00',\n    is_current      boolean     NOT NULL DEFAULT true,\n    created_at      timestamptz NOT NULL DEFAULT now(),\n    updated_at      timestamptz NOT NULL DEFAULT now(),\n\n    CONSTRAINT dim_customer_valid_range\n        CHECK (effective_to > effective_from),\n    CONSTRAINT dim_customer_version_uk\n        UNIQUE (customer_id, effective_from)\n);\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_uk\n    ON dim_customer (customer_id)\n    WHERE is_current;\n\n-- Point-in-time lookups from facts.\nCREATE INDEX IF NOT EXISTS dim_customer_lookup_ix\n    ON dim_customer (customer_id, effective_from, effective_to);\n\n-- Unknown member: lets facts whose customer has not arrived yet still join.\n-- Reserved key -1; never reused.\nINSERT INTO dim_customer (\n    customer_key, customer_id, name, email, country, plan,\n    effective_from, effective_to, is_current\n)\nOVERRIDING SYSTEM VALUE\nVALUES (\n    -1, -1, 'Unknown', NULL, 'Unknown', 'Unknown',\n    TIMESTAMPTZ '1900-01-01 00:00:00+00', TIMESTAMPTZ '9999-12-31 00:00:00+00', true\n)\nON CONFLICT (customer_key) DO NOTHING;\n\n-- Notes:\n-- * email is personal data. Mask or tokenize it in staging if downstream\n--   consumers do not need the raw value.\n-- * Loading (MERGE from stg_customers) is intentionally not in this file: it\n--   must expire the current row and insert a new one only when name, email,\n--   country or plan changed, and update effective_to/is_current in the same\n--   transaction.\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

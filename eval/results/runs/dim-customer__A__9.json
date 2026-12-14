@@ -1,0 +1,40 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 9,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00409829,
+ "wall_s": 10.9,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I did not run it against a database: `psql` is installed here, but I found no Postgres server to test it on.\n\nThe table is a Type 1 dimension, so each load overwrites the row for a customer:\n\n- **`customer_key`**: a `BIGINT GENERATED ALWAYS AS IDENTITY` surrogate primary key.\n- **`customer_id`**: the source natural key, `NOT NULL` and `UNIQUE`, so loads can upsert on it.\n- **`name`, `email`, `country`, `plan`**: `TEXT`, nullable, matching the staging columns. I didn't know the source constraints, so nothing is marked `NOT NULL` beyond the key.\n- **`loaded_at`**: `TIMESTAMPTZ` defaulting to `now()`, recording when each row was last written.\n\nThe file also has `COMMENT ON` statements describing the table and columns.\n\nChoices you may want to change:\n- **Type 1 vs. Type 2**: if you need history of plan or country changes, this should become an SCD2 table with `valid_from`, `valid_to` and `is_current` columns.\n- **`customer_id` as `BIGINT`**: I guessed the type. Change it if the source uses something else.\n\nThe repo was otherwise empty (only `.gitkeep`), so there were no existing conventions to follow. I haven't committed the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension for the Postgres warehouse.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- Type 1 dimension: one row per customer, overwritten on each load.\n-- customer_key is a warehouse surrogate key; customer_id is the source\n-- natural key and is kept unique so loads can upsert on it.\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id    BIGINT       NOT NULL,\n    name           TEXT,\n    email          TEXT,\n    country        TEXT,\n    plan           TEXT,\n    loaded_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_key UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE dim_customer IS 'Customer dimension (Type 1), sourced from stg_customers.';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Warehouse surrogate key.';\nCOMMENT ON COLUMN dim_customer.customer_id IS 'Natural key from the source system.';\nCOMMENT ON COLUMN dim_customer.loaded_at IS 'When this row was last written by the load.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}
