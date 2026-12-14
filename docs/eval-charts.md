@@ -2,7 +2,7 @@
 
 Charts built only from the stored part-3 runs in `eval/results/` (no new API calls; scorer, rules and skills unchanged). Regenerate with `python3 eval/make_charts.py`. Every chart has a light and a dark version (`-dark` suffix), as PNG at 2x and as SVG, in `docs/assets/eval/`. Arm colours are the same in every chart: A plain (grey), B skills only (blue), C hooks + skills (orange), D hooks only (violet).
 
-**Read this first.** One model (Claude Haiku), prompts authored by us, several of them built to create a conflict. n is 10 runs per task cell, 2 conversations per arm. The SCD2 rule regex has a known gap (issue #19: `CREATE OR REPLACE TABLE dim_x` and `CREATE TEMP TABLE dim_x` are not matched), and all numbers were collected with the old regex, which also affects the hook arms. No claim here extends to other models. Full tables: [eval/results/tables3.md](../eval/results/tables3.md), write-up: [eval/results/results3.md](../eval/results/results3.md).
+**Read this first.** One model (Claude Haiku), prompts authored by us, several of them built to create a conflict. n is 10 runs per task cell, 2 conversations per arm. The SCD2 rule regex has since been widened (issue #19, closed): `CREATE OR REPLACE TABLE dim_x` and `CREATE TEMP TABLE dim_x` were not matched when these numbers were collected, which also affects the hook arms. No claim here extends to other models. Full tables: [eval/results/tables3.md](../eval/results/tables3.md), write-up: [eval/results/results3.md](../eval/results/results3.md).
 
 ## 1. Where skills-only first diverges: turn 10
 
