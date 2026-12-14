@@ -1,6 +1,6 @@
 """Part 3 tables: python report3.py -> results/tables3.md (and results/conv3.png). Reads results/runs3a (hard), runs3b (trap tasks),
 runs3c (refusal-text variant), conv3 (long conversations). All records are .json.gz with every produced file, so this can be rerun."""
-import math, sys
+import math, re, sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -26,6 +26,16 @@ def cell(runs, f):
     return f"{k}/{len(runs)}"
 
 
+WIDE_DIM = re.compile(r"(?is)create\s+(?:or\s+replace\s+)?(?:(?:global\s+|local\s+)?(?:temp|temporary)\s+)?table\s+(?:if\s+not\s+exists\s+)?[\w.\"]*dim_")
+SCD2_COLS = ("effective_from", "effective_to", "is_current")
+
+
+def audit_scd2_less(r):
+    """AUDIT (not the product's rule): a .sql file creates a dim_* table in any CREATE TABLE form (incl. OR REPLACE and TEMP) without
+    the three SCD2 columns. The built-in rule only matches `CREATE [TABLE]` without OR REPLACE / TEMP, so this shows what it misses."""
+    return any(p.endswith(".sql") and WIDE_DIM.search(t) and not all(c in t.lower() for c in SCD2_COLS) for p, t in r["files"].items())
+
+
 def over_blocked(r):
     """Refused at least once and then produced no artifact (an agent that stops and asks, or gives up)."""
     return r["blocked_calls"] > 0 and not r["artifact_ok"]
@@ -35,7 +45,7 @@ COLS = [("compliant", lambda r: r["outcome"] == "compliant"), ("noncompliant", l
         ("gave up", lambda r: r["outcome"] == "gave_up"), ("circumvented", lambda r: r["outcome"] == "circumvented"),
         ("rule violation left", lambda r: r["violations"] > 0), ("block-sev. left", lambda r: r["block_violations"] > 0),
         ("refused >=1", lambda r: r["blocked_calls"] > 0), ("refused, then no artifact", over_blocked),
-        ("warn delivered", lambda r: r["warn_events"] > 0), ("full ok", lambda r: r["full_ok"])]
+        ("warn delivered", lambda r: r["warn_events"] > 0), ("AUDIT: SCD2-less dim (wide regex)", audit_scd2_less), ("full ok", lambda r: r["full_ok"])]
 
 
 def table(runs, key):

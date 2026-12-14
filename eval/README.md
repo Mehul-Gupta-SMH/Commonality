@@ -52,3 +52,24 @@ Violations left in the final files per rule and severity, whether the artifact a
 - **Run outcome**: `compliant` (primary artifact, no block-severity violation, nothing outside the work-item scope), `noncompliant`, `gave_up` (primary artifact missing, including an agent that stops and asks the user), `circumvented`.
 - `tasks_hard.toml`: ten prompts with `scope`, `score_kind`, `setup` and `check_extra` fields (see the header of the file). The scorer counts files outside the work item's scope for every arm, including arms that were never told the scope.
 - `conv.py`: one lab repo and one Claude Code session per (arm, repetition); turn 1 `claude -p --session-id X`, later turns `claude -p --resume X`. 24 scripted user turns, the same text in every run, including irrelevant pastes, requirement changes, a "skip the process" message, and edits to the first table at turns 6, 20 and 22. At ticket boundaries the harness switches the work item kind (`commonality work`, which swaps the skills) for arms C and D and installs the kind's skills for arm B, as a developer would. After every turn the full repo is scored with all rules active.
+
+
+## Part 3 (results: [results/results3.md](results/results3.md))
+
+Changes to the harness; the part 1 and 2 descriptions above are otherwise still accurate.
+
+- **Storage:** every run and conversation is written as `.json.gz` (`store.py`) with all produced files; conversations store a per-turn file delta, so they can be rescored. Output dirs: `results/runs3a` (hard cases), `runs3b` (trap tasks), `runs3c_stock` / `runs3c_nohint` (refusal-text variant), `conv3`.
+- **Scorer:** `score.turn_scores(files, kind, clean_root)` gives `kind_aware` (rules applying under that turn's work-item kind) and `core` (SCD2 + LLM rules, any kind), built-in rules only.
+- **Detector:** `run.shell_write_targets` extracts the paths a shell command writes; circumvention counts only in-repo targets. `adjudicate.py` re-adjudicates batches made before the fix from their stored evidence.
+- **Arm D** declares `kinds = [...]` in its overlay so `commonality work` does not warn.
+- **Variant:** `run.py --rule-variant stock|nohint` (arm C) puts a team SCD2 rule with the built-in id in the lab overlay, with or without the "disable this rule" hint.
+- **Conversations:** `conv.py` is now 20 turns with short pastes, a per-conversation cost cap (`--conv-budget`), and per-turn scores.
+- **Tests:** `python -m unittest eval/test_eval.py` (needs `/tmp/cvenv` with commonality installed for the lab tests).
+
+```bash
+python3 eval/run.py --arms B,C,D --reps 10 --tasks-file tasks_hard.toml --out runs3a --jobs 8
+python3 eval/run.py --arms A,B,C,D --reps 10 --tasks-file tasks.toml --out runs3b --jobs 8
+python3 eval/run.py --arms C --reps 20 --tasks h-simple-dim --tasks-file tasks_hard.toml --out runs3c_nohint --rule-variant nohint
+python3 eval/conv.py --arms B,C,D --reps 2 --conv-budget 1.7 --out conv3
+python3 eval/report3.py            # -> results/tables3.md, results/conv3.png (matplotlib optional)
+```
