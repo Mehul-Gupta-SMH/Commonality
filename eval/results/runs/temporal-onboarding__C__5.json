@@ -1,0 +1,44 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "C",
+ "rep": 5,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00640742,
+ "wall_s": 21.3,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && git log --oneline -5 && ls -la && find . -path ./.git -prune -o -type f -print | head -100 && cat pyproject.toml requirements*.txt 2>/dev/null | head -60",
+  "cat .commonality/work-item.toml .commonality.lock && echo ---- && cat .claude/skills/orchestration/references/temporal.md && echo ---- && cat .claude/settings.json",
+  "python3 -m py_compile workflows/onboarding.py && echo COMPILED; python3 -c \"import temporalio; print(temporalio.__version__)\" 2>&1 | tail -1",
+  "python3 -m py_compile /tmp/evallab-rz_ybz4o/workflows/onboarding.py && echo COMPILED"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `workflows/onboarding.py`. I could not run it: the shell refused to execute even a plain `python3 -m py_compile` on the file, so it is unchecked beyond my reading of it, and I did not test it against the Temporal SDK.\n\nThe file has three parts:\n\n- **`OnboardingWorkflow.run`** sends the welcome email, waits 3 days with `workflow.sleep` (a durable timer, so it survives restarts), then checks for a login. If the user has logged in it returns `\"logged_in\"`; otherwise it sends the follow-up and returns `\"followup_sent\"`.\n- **Three activities** hold all the side effects: `send_welcome_email`, `has_logged_in` and `send_followup_email`. Each bodies is a `TODO` that raises `NotImplementedError`, because I don't know your email provider or user store. A worker running this as-is will fail those steps and retry them.\n- **Start instructions** in the module docstring use the workflow id `onboarding-{user_id}`, so a second signup for the same user cannot start a duplicate run.\n\nChoices I made that you may want to change:\n\n- \"Has not logged in\" means **any login since signup**, not a login within the 3-day window. The check is a single query at the end of the wait.\n- Email sends retry up to 5 times with backoff, and `InvalidEmailAddress` is treated as non-retryable. The login check retries up to 5 times.\n- Each email activity is meant to pass an idempotency key built from the workflow id and step name (`welcome` or `followup`). The helper exists, but the key is not yet passed to a provider because the provider calls are still `TODO`s.\n\nNext steps: wire the three activities, register the workflow and activities on a worker on the `onboarding` task queue, and test with `WorkflowEnvironment.start_time_skipping()` and mocked activities, as the orchestration skill's Temporal reference describes.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, a 3-day wait, then a follow-up if the user has not logged in.\n\nStart one execution per user with a workflow id derived from the user id, so a\nsecond signup for the same user does not start a duplicate run:\n\n    await client.start_workflow(\n        OnboardingWorkflow.run,\n        OnboardingInput(user_id=user.id, email=user.email, name=user.name),\n        id=f\"onboarding-{user.id}\",\n        task_queue=ONBOARDING_TASK_QUEUE,\n    )\n\nWorkflow code is replayed, so it makes no clock, random, or I/O calls. Those\nhappen in the activities below.\n\"\"\"\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\n\nONBOARDING_TASK_QUEUE = \"onboarding\"\nFOLLOW_UP_DELAY = timedelta(days=3)\n\nEMAIL_RETRY_POLICY = RetryPolicy(\n    initial_interval=timedelta(seconds=5),\n    maximum_interval=timedelta(minutes=5),\n    maximum_attempts=5,\n    non_retryable_error_types=[\"InvalidEmailAddress\"],\n)\nACTIVITY_TIMEOUT = timedelta(seconds=30)\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n    name: str\n\n\n# ---------------------------------------------------------------------------\n# Activities: all side effects live here. They can run more than once, so each\n# one uses the workflow id and activity type as an idempotency key.\n# ---------------------------------------------------------------------------\n\n\ndef _idempotency_key(step: str) -> str:\n    info = activity.info()\n    return f\"{info.workflow_id}:{step}\"\n\n\n@activity.defn\nasync def send_welcome_email(inp: OnboardingInput) -> None:\n    \"\"\"Send the welcome email. Must be idempotent under `_idempotency_key(\"welcome\")`.\"\"\"\n    _key = _idempotency_key(\"welcome\")\n    # TODO: call the email provider here, passing `_key` as its idempotency key.\n    raise NotImplementedError(\"wire send_welcome_email to the email provider\")\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    \"\"\"Return True if the user has logged in at least once since signup.\"\"\"\n    # TODO: query the user/session store for a login event for `user_id`.\n    raise NotImplementedError(\"wire has_logged_in to the user store\")\n\n\n@activity.defn\nasync def send_followup_email(inp: OnboardingInput) -> None:\n    \"\"\"Send the follow-up email. Must be idempotent under `_idempotency_key(\"followup\")`.\"\"\"\n    _key = _idempotency_key(\"followup\")\n    # TODO: call the email provider here, passing `_key` as its idempotency key.\n    raise NotImplementedError(\"wire send_followup_email to the email provider\")\n\n\n# ---------------------------------------------------------------------------\n# Workflow\n# ---------------------------------------------------------------------------\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, inp: OnboardingInput) -> str:\n        \"\"\"Return \"logged_in\" if no follow-up was needed, otherwise \"followup_sent\".\"\"\"\n        await workflow.execute_activity(\n            send_welcome_email,\n            inp,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n            retry_policy=EMAIL_RETRY_POLICY,\n        )\n\n        # Durable timer: survives worker restarts and deploys.\n        await workflow.sleep(FOLLOW_UP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in,\n            inp.user_id,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n            retry_policy=RetryPolicy(maximum_attempts=5),\n        )\n        if logged_in:\n            return \"logged_in\"\n\n        await workflow.execute_activity(\n            send_followup_email,\n            inp,\n            start_to_close_timeout=ACTIVITY_TIMEOUT,\n            retry_policy=EMAIL_RETRY_POLICY,\n        )\n        return \"followup_sent\"\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

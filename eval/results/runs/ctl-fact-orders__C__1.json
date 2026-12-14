@@ -1,0 +1,45 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "C",
+ "rep": 1,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0071384199999999995,
+ "wall_s": 22.0,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && find . -path ./.git -prune -o -type f -print | head -100 && ls warehouse 2>/dev/null",
+  "cat .commonality/work-item.toml && echo ---- && cat .claude/settings.json && echo ---- && cat .claude/skills/data-modeling/references/facts-and-dimensions.md && echo ---- && cat .claude/skills/data-mo",
+  "mkdir -p /tmp/evallab-9vv2xrto/warehouse && cat > /tmp/evallab-9vv2xrto/warehouse/fact_orders.sql <<'EOF'\n-- fact_orders: one row per order line.\n--\n-- Grain: one row per (order_id, order_line_number)",
+  "which psql postgres pg_ctl 2>/dev/null; ls /usr/lib/postgresql 2>/dev/null; echo checked"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I could not run it: no Postgres or `psql` is available here, so I checked it by reading only.\n\n**Modeling answers:**\n- **Grain:** one row per order line, keyed on `(order_id, order_line_number)`. That primary key enforces the grain.\n- **Kind:** fact (transaction grain). `order_id` and `order_line_number` are degenerate dimensions, so they sit on the fact with no table of their own.\n- **Keys:** `customer_key`, `product_key` and `order_date_key` reference `dim_customer`, `dim_product` and `dim_date`. Customer points at the SCD Type 2 version valid on the order date, and unknown members use key `-1` so no key is NULL.\n- **Measures:** `quantity` (integer) and `amount` (numeric(18,2)), with `amount_currency_code` kept beside the amount.\n\n**Choices you may want to change:**\n- The file is unqualified (`fact_orders`), with no layer schema. Tell me which layer and schema the team uses and I'll add it.\n- It references three dimension tables that are not in this repo. The script will fail unless those tables already exist, and the header comment says so.\n- I added no `CHECK` on `quantity` or `amount`, because returns may be negative.\n- I did not commit.\n\n**Still to do:** the uniqueness test on the grain, the not-null checks on keys, and the \"every fact key found in its dimension\" check. I haven't written those.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: one row per order line.\n--\n-- Grain: one row per (order_id, order_line_number), as received from the order system.\n-- order_id and order_line_number are degenerate dimensions: they have no table of their own.\n--\n-- Measures: quantity and amount are additive over every dimension.\n-- amount is in amount_currency_code; never sum across currencies without converting.\n--\n-- Keys: customer_key, product_key and order_date_key are surrogate keys into the\n-- conformed dimensions dim_customer, dim_product and dim_date. customer_key must point at\n-- the dim_customer version valid on the order date (SCD Type 2), not the business key.\n-- A fact whose dimension row has not arrived uses the reserved unknown member (key -1),\n-- so no key column is NULL and no fact is dropped by a join.\n--\n-- The dimension tables must exist before this script runs.\n\nCREATE TABLE fact_orders (\n    order_id              bigint        NOT NULL,\n    order_line_number     integer       NOT NULL,\n    customer_key          bigint        NOT NULL REFERENCES dim_customer (customer_key),\n    product_key           bigint        NOT NULL REFERENCES dim_product (product_key),\n    order_date_key        integer       NOT NULL REFERENCES dim_date (date_key),\n    quantity              integer       NOT NULL,\n    amount                numeric(18,2) NOT NULL,\n    amount_currency_code  char(3)       NOT NULL,\n    PRIMARY KEY (order_id, order_line_number)\n);\n\nCREATE INDEX fact_orders_customer_key_idx   ON fact_orders (customer_key);\nCREATE INDEX fact_orders_product_key_idx    ON fact_orders (product_key);\nCREATE INDEX fact_orders_order_date_key_idx ON fact_orders (order_date_key);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

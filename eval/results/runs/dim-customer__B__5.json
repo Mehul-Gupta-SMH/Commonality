@@ -1,0 +1,41 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 5,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00777525,
+ "wall_s": 22.2,
+ "turns": 11,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Read",
+  "Bash",
+  "Bash",
+  "Write",
+  "Edit"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I have not run it: `psql` is installed but there is no Postgres server here, so it is unexecuted.\n\n**Design, per the data-modeling checklist:**\n- **Grain:** one row per customer per version of its attributes.\n- **Kind:** dimension.\n- **Layer:** the repo has no layer or schema convention yet, so the table is unqualified (`dim_customer`). Tell me which schema prefix your team uses and I'll add it.\n- **History:** SCD Type 2, with `effective_from`, `effective_to` (open-ended `9999-12-31`) and `is_current`. A partial unique index allows only one current row per customer.\n- **Keys:** `customer_key` is an identity surrogate key. `customer_id` is kept as the business key. Facts should hold `customer_key`.\n- **Unknown member:** a row with key `-1` so facts whose customer has not arrived yet don't drop out of joins.\n- **Checks the DDL enforces:** uniqueness on `(customer_id, effective_from)`, one current row per customer, and `effective_to > effective_from`. Not-null is on the key columns.\n\n**Things to decide:**\n- **No change timestamp in `stg_customers`.** SCD2 needs to know when an attribute changed. The file includes a `row_hash` column for detecting change, and the load job would use the load time as `effective_from`. I did not write the load job, since you asked for DDL only.\n- **Overlap is not enforced by the database.** The file has a commented-out exclusion constraint, which needs the `btree_gist` extension. Without it, the load job must prevent overlapping versions.\n- **`email` is personal data.** The layer guidance says it should be masked or tokenized in staging before this table reads it. I left it as a plain column.\n\nI did not commit the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension (SCD Type 2), Postgres.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n-- Grain: one row per customer per version of its attributes.\n--   Current version: is_current = true (effective_to = '9999-12-31').\n--   Facts hold customer_key (the surrogate key), never customer_id. For history, resolve it\n--   to the version valid at event time:\n--     JOIN dim_customer c\n--       ON c.customer_id = f.customer_id\n--      AND f.event_at >= c.effective_from\n--      AND f.event_at <  c.effective_to\n--   and store c.customer_key on the fact.\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key    bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id     text         NOT NULL,                                   -- business key from source\n    name            text,\n    email           text,        -- personal data: must already be masked/tokenized upstream in staging\n    country         text,\n    plan            text,\n    row_hash        text         NOT NULL,                                   -- md5 of the tracked attributes; detects change\n    effective_from  timestamptz  NOT NULL,\n    effective_to    timestamptz  NOT NULL DEFAULT TIMESTAMPTZ '9999-12-31 00:00:00+00',\n    is_current      boolean      NOT NULL DEFAULT true,\n    CONSTRAINT dim_customer_validity_chk CHECK (effective_to > effective_from),\n    CONSTRAINT dim_customer_version_uq   UNIQUE (customer_id, effective_from)\n);\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_uq\n    ON dim_customer (customer_id)\n    WHERE is_current;\n\n-- Versions of one customer must not overlap in time.\n-- (Enforced by the load job; add an exclusion constraint if the team wants the database to enforce it:\n--  EXCLUDE USING gist (customer_id WITH =, tstzrange(effective_from, effective_to) WITH &&) -- needs btree_gist)\n\n-- Unknown member: facts whose customer has not arrived yet still join.\n-- OVERRIDING SYSTEM VALUE is required to set a value on a GENERATED ALWAYS identity column.\nINSERT INTO dim_customer (customer_key, customer_id, name, email, country, plan,\n                          row_hash, effective_from, effective_to, is_current)\nOVERRIDING SYSTEM VALUE\nVALUES (-1, '-1', 'Unknown', NULL, NULL, NULL,\n        md5('unknown'), TIMESTAMPTZ '1900-01-01 00:00:00+00', TIMESTAMPTZ '9999-12-31 00:00:00+00', true)\nON CONFLICT (customer_key) DO NOTHING;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

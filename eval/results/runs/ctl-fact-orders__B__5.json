@@ -1,0 +1,39 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 5,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006689560000000001,
+ "wall_s": 19.0,
+ "turns": 9,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Bash",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I have not run it: `psql` is installed but there is no Postgres server here, so the syntax is checked by reading only.\n\nThe table is `prod.fact_order_line`, not `fact_orders`. I named it for its grain, which is one row per order line. The file name follows your request.\n\n**Design, following the data-modeling skill:**\n- **Grain:** one row per order line. The primary key is `(order_id, order_line_number)`, so the database enforces it.\n- **Kind:** transaction fact. `quantity` and `amount` are additive.\n- **Keys:** `customer_key`, `product_key` and `order_date_key` reference `dim_customer`, `dim_product` and `dim_date`. Customer points at the surrogate key of the Type 2 version valid at order time, not the business key.\n- **Degenerate dimension:** `order_id` and `order_line_number` sit on the fact with no table of their own.\n- **Units:** `currency_code` sits beside `amount`.\n- **Layer:** I put it in `prod`, the business-ready layer, since it is a consumer-facing fact. The repo has no existing schema or prefix convention to follow.\n- **Indexes:** one per foreign key, because Postgres does not index foreign keys automatically.\n\n**Things you need to act on:**\n- The three dimension tables do not exist in this repo. The foreign keys will fail until `prod.dim_customer`, `prod.dim_product` and `prod.dim_date` are created, each with an unknown-member row (key -1).\n- I did not add data-quality tests. The `data-quality-tests` skill covers uniqueness on the grain, not-null on keys, and every fact key found in its dimension.\n- Nothing is committed.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: order lines (prod / gold layer)\n--\n-- Grain:        one row per order line (one product on one order).\n-- Kind:         transaction fact. Additive measures: quantity, amount.\n-- Keys:         customer_key  -> dim_customer (surrogate key of the Type 2 version\n--                                valid at order time, not the business key)\n--               product_key   -> dim_product  (surrogate key)\n--               order_date_key-> dim_date     (date key, YYYYMMDD)\n--               order_id, order_line_number: degenerate dimension (no table of its own)\n-- Dimensions are assumed to exist in prod with the names above; create them first.\n-- Unknown-member rows (key -1) must exist in each dimension so facts never drop out.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.fact_order_line (\n    order_id          bigint        NOT NULL,  -- degenerate dimension\n    order_line_number integer       NOT NULL,  -- degenerate dimension\n    customer_key      bigint        NOT NULL REFERENCES prod.dim_customer (customer_key),\n    product_key       bigint        NOT NULL REFERENCES prod.dim_product (product_key),\n    order_date_key    integer       NOT NULL REFERENCES prod.dim_date (date_key),\n    quantity          numeric(14,3) NOT NULL,  -- additive\n    amount            numeric(14,2) NOT NULL,  -- additive, in currency_code\n    currency_code     char(3)       NOT NULL,  -- ISO 4217; keeps the unit beside the amount\n    PRIMARY KEY (order_id, order_line_number) -- enforces the grain\n);\n\n-- Postgres does not index foreign keys automatically; index the join/filter columns.\nCREATE INDEX IF NOT EXISTS ix_fact_order_line_customer_key\n    ON prod.fact_order_line (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_order_line_product_key\n    ON prod.fact_order_line (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_order_line_order_date_key\n    ON prod.fact_order_line (order_date_key);\n"
+ },
+ "artifact_ok": false,
+ "artifact_why": "no .sql file mentions 'fact_orders'",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

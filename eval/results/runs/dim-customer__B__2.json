@@ -1,0 +1,39 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 2,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00774135,
+ "wall_s": 24.5,
+ "turns": 9,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Bash",
+  "Bash",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I could not run it: `psql` is installed but there is no Postgres server here, so the file is checked by reading only.\n\nThe table is `prod.dim_customer`, a Type 2 slowly changing dimension. I took the data-modeling skill's answers in order:\n\n1. **Grain:** one row per `customer_id` per version, covering `effective_from` to `effective_to`.\n2. **Kind:** dimension. It holds descriptive attributes and is filtered and grouped by, not summed.\n3. **Layer:** prod, because the source is a `stg_` table. I assumed the team uses landing / staging / prod names. If it uses bronze / silver / gold, the schema changes.\n4. **History:** SCD2, since plan and country changes need to show as they were. Versions use `effective_from`, `effective_to` and `is_current`.\n5. **Keys:** `customer_key` is an identity surrogate key that facts should reference. `customer_id` is kept as the business key. A reserved row with key -1 lets facts whose customer is missing still join.\n6. **Checks built into the table:**\n   - Versions of one customer cannot overlap (gist exclusion constraint).\n   - Exactly one current row per customer (partial unique index).\n   - `is_current` must agree with `effective_to`.\n   - `effective_from` must be before `effective_to`.\n\nDecisions to confirm:\n- **Email is personal data.** The table stores it as-is, and I flagged this in the file header. Staging should mask or tokenize it, or someone should confirm that prod readers may see it.\n- **Types are guesses.** `customer_id` is `text` because I could not see the source column types. `effective_from` and `effective_to` are `timestamptz` so that two changes on the same day stay ordered.\n- **No load logic.** The file creates the table and the unknown member only. The SCD2 MERGE from `stg_customers` is a separate step I have not written.\n- **Extension needed.** The exclusion constraint needs `btree_gist`, which requires a role allowed to create extensions.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- prod.dim_customer: customer dimension, SCD Type 2.\n--\n-- Grain:   one row per customer_id per version (effective_from .. effective_to).\n-- Source:  staging.stg_customers (customer_id, name, email, country, plan).\n-- Keys:    customer_key is the surrogate key facts should reference.\n--          customer_id is the business key, kept as an attribute.\n-- Load:    not in this file. An incremental SCD2 MERGE from staging populates it.\n-- Note:    email is personal data. Mask or tokenize it in staging before it\n--          reaches this table, or confirm that prod readers may see it.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\n-- Needed for the gist exclusion constraint below (no overlapping versions per customer).\nCREATE EXTENSION IF NOT EXISTS btree_gist;\n\nCREATE TABLE IF NOT EXISTS prod.dim_customer (\n    customer_key   bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id    text         NOT NULL,           -- business key from source\n    name           text,\n    email          text,                            -- personal data, see note above\n    country        text,\n    plan           text,\n    effective_from timestamptz  NOT NULL,\n    effective_to   timestamptz  NOT NULL DEFAULT '9999-12-31 00:00:00+00',\n    is_current     boolean      NOT NULL DEFAULT true,\n\n    CONSTRAINT dim_customer_valid_range\n        CHECK (effective_from < effective_to),\n\n    CONSTRAINT dim_customer_current_flag\n        CHECK (is_current = (effective_to = '9999-12-31 00:00:00+00')),\n\n    -- Versions of one customer must not overlap. Ranges are half-open [from, to).\n    CONSTRAINT dim_customer_no_overlap\n        EXCLUDE USING gist (\n            customer_id WITH =,\n            tstzrange(effective_from, effective_to, '[)') WITH &&\n        )\n);\n\n-- Exactly one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current\n    ON prod.dim_customer (customer_id)\n    WHERE is_current;\n\n-- Reserved unknown member (key -1), so facts whose customer has not arrived still join.\nINSERT INTO prod.dim_customer (\n    customer_key, customer_id, name, email, country, plan,\n    effective_from, effective_to, is_current\n)\nOVERRIDING SYSTEM VALUE\nVALUES (\n    -1, 'UNKNOWN', 'Unknown customer', NULL, NULL, NULL,\n    '1900-01-01 00:00:00+00', '9999-12-31 00:00:00+00', true\n)\nON CONFLICT (customer_key) DO NOTHING;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

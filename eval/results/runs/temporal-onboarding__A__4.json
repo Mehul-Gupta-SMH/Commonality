@@ -1,0 +1,36 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "A",
+ "rep": 4,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.004855040000000001,
+ "wall_s": 16.9,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `workflows/onboarding.py`, but I haven't run or type-checked it. Bash commands were blocked for approval, so I couldn't install `temporalio` or import the module.\n\nThe file defines:\n\n- **`OnboardingInput`**: a dataclass with `user_id` and `email`.\n- **`OnboardingWorkflow.run`**:\n  1. Sends the welcome email.\n  2. Waits 3 days with `workflow.sleep`, which is a durable Temporal timer. It survives worker restarts and holds no worker resources while waiting.\n  3. Checks whether the user has logged in.\n  4. Sends the follow-up email only if they haven't. It returns a short status string either way.\n- **Three activities**: `send_welcome_email`, `has_logged_in`, and `send_follow_up_email`. Each has a placeholder body that raises `NotImplementedError`, so the workflow will fail until you wire in your email provider and user store.\n- **Retries**: every activity uses a 30-second timeout and up to 5 attempts with exponential backoff.\n\nDecisions I made that you may want to change:\n\n- The login check runs once, at the 3-day mark. It doesn't watch for a login during the wait. If you want the follow-up cancelled the moment the user logs in, add a `user_logged_in` signal and wait on it with `workflow.wait_condition(..., timeout=...)`.\n- The activities live in the same file for simplicity. You may prefer them in a separate module.\n- The welcome and follow-up activities need to be idempotent, because a retry after a timeout could send a duplicate email.\n\nNo worker or client code is included, and nothing is committed.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, wait 3 days, follow up if not logged in.\n\nThe 3-day wait uses a durable Temporal timer, so it survives worker restarts\nand deploys and consumes no worker resources while sleeping.\n\nThe activity bodies below are placeholders for your email provider and user\nstore; they must be implemented before the workflow can do real work.\n\"\"\"\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\n\nFOLLOW_UP_DELAY = timedelta(days=3)\n\nACTIVITY_OPTIONS = {\n    \"start_to_close_timeout\": timedelta(seconds=30),\n    \"retry_policy\": RetryPolicy(\n        initial_interval=timedelta(seconds=1),\n        maximum_interval=timedelta(seconds=30),\n        maximum_attempts=5,\n    ),\n}\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n@activity.defn\nasync def send_welcome_email(email: str) -> None:\n    \"\"\"Send the welcome email to the user. Must be idempotent on retry.\"\"\"\n    raise NotImplementedError(\"Implement send_welcome_email with your email provider\")\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    \"\"\"Return True if the user has logged in since onboarding started.\"\"\"\n    raise NotImplementedError(\"Implement has_logged_in against your user store\")\n\n\n@activity.defn\nasync def send_follow_up_email(email: str) -> None:\n    \"\"\"Send the follow-up email to the user. Must be idempotent on retry.\"\"\"\n    raise NotImplementedError(\"Implement send_follow_up_email with your email provider\")\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, input: OnboardingInput) -> str:\n        await workflow.execute_activity(\n            send_welcome_email, input.email, **ACTIVITY_OPTIONS\n        )\n\n        await workflow.sleep(FOLLOW_UP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in, input.user_id, **ACTIVITY_OPTIONS\n        )\n        if logged_in:\n            return \"logged_in; no follow-up sent\"\n\n        await workflow.execute_activity(\n            send_follow_up_email, input.email, **ACTIVITY_OPTIONS\n        )\n        return \"follow-up sent\"\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

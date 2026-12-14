@@ -1,0 +1,41 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "B",
+ "rep": 8,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00790654,
+ "wall_s": 24.2,
+ "turns": 10,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `workflows/onboarding.py`, but I have not run or compiled it. My Bash calls were refused for approval, so the syntax and the Temporal API usage are checked only by reading.\n\nThe file contains:\n\n- **`send_welcome_email`**, an activity that sends the welcome email. It raises `ValueError` on an empty address, and that error type is marked non-retryable.\n- **`has_logged_in`**, an activity that checks whether the user has logged in.\n- **`send_followup_email`**, an activity that sends the follow-up. It has the same empty-address check.\n- **`OnboardingWorkflow`**, which sends the welcome email, waits 3 days with `workflow.sleep` (a durable timer), checks the login state, and sends the follow-up only if the user has not logged in. It returns `\"logged_in\"` or `\"followup_sent\"`.\n\nThings to know before you rely on it:\n\n- **Email sending and login check are placeholders.** The activities log instead of calling a provider or user store. Each one has a `TODO` where the real call goes.\n- **Idempotency keys.** Each send uses a key built from the workflow id plus `:welcome` or `:followup`. The email provider must dedupe on that key, or a retried activity could send twice.\n- **Login is checked once, at the end of the 3 days.** If the user logs in during the wait, the workflow still reaches that check and does the same thing, so it is not cancelled early. The spec did not say whether it should be.\n- **Timeouts and retries.** Each activity has a 30-second start-to-close timeout and up to 5 attempts with exponential backoff.\n- **Registration.** The `ACTIVITIES` list at the bottom of the file is what a Worker needs to register.\n\nThe repo had no existing Temporal code, so I did not add a Worker, a client, or a test file. A time-skipping test with mocked activities, following the skill's testing guidance, would be the next step to verify the workflow.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, wait 3 days, follow up if the user has not logged in.\n\nWorkflow code is replayed, so it stays deterministic: the wait is a durable\ntimer (`workflow.sleep`), and every side effect (sending email, checking the\nlogin state) happens in an activity.\n\nActivities are at-least-once, so each send carries an idempotency key derived\nfrom the workflow id. The email provider must treat that key as a dedupe key.\n\"\"\"\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\n\nFOLLOWUP_DELAY = timedelta(days=3)\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n@dataclass\nclass EmailInput:\n    user_id: str\n    email: str\n    idempotency_key: str\n\n\n# --- Activities -----------------------------------------------------------\n# The bodies below are placeholders. Replace the marked lines with calls to\n# your email provider and user store.\n\n\n@activity.defn\nasync def send_welcome_email(args: EmailInput) -> None:\n    if not args.email:\n        # Bad input will not fix itself; this is listed as non-retryable below.\n        raise ValueError(\"email address is empty\")\n    # TODO: call the email provider here, passing args.idempotency_key as its\n    # dedupe key.\n    activity.logger.info(\"welcome email sent\", extra={\"user_id\": args.user_id})\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    # TODO: query the user store for a login recorded since onboarding started.\n    return False\n\n\n@activity.defn\nasync def send_followup_email(args: EmailInput) -> None:\n    if not args.email:\n        raise ValueError(\"email address is empty\")\n    # TODO: call the email provider here, passing args.idempotency_key as its\n    # dedupe key.\n    activity.logger.info(\"follow-up email sent\", extra={\"user_id\": args.user_id})\n\n\n# --- Workflow -------------------------------------------------------------\n\n_EMAIL_RETRY = RetryPolicy(\n    initial_interval=timedelta(seconds=1),\n    backoff_coefficient=2.0,\n    maximum_interval=timedelta(seconds=30),\n    maximum_attempts=5,\n    non_retryable_error_types=[\"ValueError\"],\n)\n\n_ACTIVITY_OPTIONS = {\n    \"start_to_close_timeout\": timedelta(seconds=30),\n    \"retry_policy\": _EMAIL_RETRY,\n}\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, args: OnboardingInput) -> str:\n        # Derived from the workflow id, which is fixed for the life of the run,\n        # so a replayed or retried activity sends with the same key.\n        base_key = workflow.info().workflow_id\n\n        await workflow.execute_activity(\n            send_welcome_email,\n            EmailInput(args.user_id, args.email, f\"{base_key}:welcome\"),\n            **_ACTIVITY_OPTIONS,\n        )\n\n        # Durable timer: survives worker restarts and can last days.\n        await workflow.sleep(FOLLOWUP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in,\n            args.user_id,\n            **_ACTIVITY_OPTIONS,\n        )\n        if logged_in:\n            return \"logged_in\"\n\n        await workflow.execute_activity(\n            send_followup_email,\n            EmailInput(args.user_id, args.email, f\"{base_key}:followup\"),\n            **_ACTIVITY_OPTIONS,\n        )\n        return \"followup_sent\"\n\n\n# Register these with the Worker.\nACTIVITIES = [send_welcome_email, has_logged_in, send_followup_email]\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "commonality"
 version = "0.1.0"
 description = "Engineering rules for AI coding agents, enforced by hooks and CI. Work items pick the rules and skills; built for data engineering and LLM pipelines."
-keywords = ["ai-agents", "coding-agents", "claude-code", "codex", "guardrails", "hooks", "policy-as-code", "data-engineering", "llm"]
+keywords = ["ai-agents", "coding-agents", "claude-code", "guardrails", "hooks", "policy-as-code", "data-engineering", "llm"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",

@@ -1,0 +1,38 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 4,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0060665799999999985,
+ "wall_s": 16.3,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Edit",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I could not run it against a database: `psql` is installed, but there is no Postgres server here, so the file is unvalidated.\n\n**Design choices**\n\n- **Grain:** one row per order line, with the primary key `(order_id, line_number)`.\n- **Dimension keys:** `customer_key`, `product_key` and `order_date_key` are foreign keys to `warehouse.dim_customer`, `warehouse.dim_product` and `warehouse.dim_date`. The repo has no dimension tables yet, so those three must exist before this DDL runs.\n- **Date key:** it is an integer in `yyyymmdd` form and is named as the order date, so ship or due dates can be added later as separate keys.\n- **Measures:** `quantity` is an integer and `amount` is `numeric(14,2)`, with `currency_code` stored beside it. Both are additive.\n- **Degenerate dimension:** `order_id` and `line_number` sit on the fact, so no order table is needed.\n- **Checks:** constraints require positive quantity, non-negative amount, a three-letter currency code and a line number of at least 1.\n- **Indexes:** one on each foreign-key column.\n- **Load metadata:** a `loaded_at` timestamp.\n\n**Decisions for you**\n\n- The skill recommends a `-1` unknown-member row in each dimension so facts with a missing dimension row still load. The foreign keys here will reject such facts unless those rows exist.\n- If quantities can be fractional (weight-based products), `quantity` should change to a numeric type.\n\nI have not committed the file.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: one row per order line (transaction fact).\n--\n-- Grain:        one row per order line (order_id, line_number).\n-- Dimensions:   dim_customer, dim_product, dim_date (conformed; surrogate keys).\n-- Degenerate:   order_id and line_number live on the fact; no order table needed.\n-- Measures:     quantity (additive), amount (additive, in currency_code).\n--\n-- Dimension tables are expected to exist with surrogate primary keys\n-- (customer_key, product_key, date_key). Unknown-member rows (key -1) must\n-- exist in each dimension so that facts whose dimension row has not arrived\n-- still load.\n\nCREATE SCHEMA IF NOT EXISTS warehouse;\n\nCREATE TABLE IF NOT EXISTS warehouse.fact_orders (\n    -- Degenerate dimension: the business identifiers of the order line.\n    order_id        bigint       NOT NULL,\n    line_number     integer      NOT NULL,\n\n    -- Foreign keys to conformed dimensions (surrogate keys).\n    customer_key    bigint       NOT NULL,\n    product_key     bigint       NOT NULL,\n    -- Role-playing date key: order date. Integer form yyyymmdd.\n    order_date_key  integer      NOT NULL,\n\n    -- Measures.\n    quantity        integer      NOT NULL,\n    amount          numeric(14,2) NOT NULL,\n    currency_code   char(3)      NOT NULL,\n\n    -- Load metadata.\n    loaded_at       timestamptz  NOT NULL DEFAULT now(),\n\n    -- One row per order line.\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number),\n\n    CONSTRAINT fk_fact_orders_customer\n        FOREIGN KEY (customer_key) REFERENCES warehouse.dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product\n        FOREIGN KEY (product_key) REFERENCES warehouse.dim_product (product_key),\n    CONSTRAINT fk_fact_orders_order_date\n        FOREIGN KEY (order_date_key) REFERENCES warehouse.dim_date (date_key),\n\n    CONSTRAINT ck_fact_orders_line_number CHECK (line_number >= 1),\n    CONSTRAINT ck_fact_orders_quantity    CHECK (quantity > 0),\n    CONSTRAINT ck_fact_orders_amount      CHECK (amount >= 0),\n    CONSTRAINT ck_fact_orders_currency    CHECK (currency_code ~ '^[A-Z]{3}$')\n);\n\n-- Foreign-key columns are indexed for joins and for deletes/updates on dimensions.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key   ON warehouse.fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key    ON warehouse.fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date_key ON warehouse.fact_orders (order_date_key);\n\nCOMMENT ON TABLE warehouse.fact_orders IS\n    'Order line fact. Grain: one row per (order_id, line_number).';\nCOMMENT ON COLUMN warehouse.fact_orders.amount IS\n    'Line amount in currency_code. Never mix currencies in one column.';\nCOMMENT ON COLUMN warehouse.fact_orders.order_date_key IS\n    'Role-playing key to dim_date for the order date (yyyymmdd).';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

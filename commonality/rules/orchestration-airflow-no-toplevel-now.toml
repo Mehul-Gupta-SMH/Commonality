@@ -1,8 +1,12 @@
 id = "orchestration.airflow-no-toplevel-now"
 severity = "warn"
 applies_to = ["*.py"]
-message = "Airflow DAG file reads the clock at parse time (a dynamic start_date or a top-level now()): use a fixed start_date and read the run's data interval (data_interval_start, ds) inside tasks, so reruns and backfills see the same window."
-# shortcut: regex heuristic; misses a clock read hidden behind a helper function, and flags a one-line `def f(): return datetime.now()` at column 0. Upgrade to an AST check if it misses too much.
+message = "Airflow DAG file reads the clock at parse time (a dynamic start_date or a top-level now()): use a fixed start_date (a parse-time value also creates a new DAG version on every parse) and read the run's data_interval_start/data_interval_end inside tasks, so reruns and backfills see the same window."
+python = "call-at-import"
+calls = ["datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.today", "datetime.now", "datetime.utcnow", "datetime.today",
+         "datetime.date.today", "date.today", "pendulum.now", "pendulum.today"]
+# AST check: a clock call that runs at import (top level, class body, decorator, default value) or is a start_date=/end_date= argument.
+# Not handled: a clock read behind a helper. The regexes below are the fallback when the file does not parse (they flag a one-line top-level `def f(): return datetime.now()`).
 when = '(?m)^\s*(?:from|import)\s+airflow\b'
 forbid = [
   '(?:start_date|end_date)\s*=\s*(?:datetime\.(?:now|utcnow|today)|date\.today|pendulum\.(?:now|today))\(',

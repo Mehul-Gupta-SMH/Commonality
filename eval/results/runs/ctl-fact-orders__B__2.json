@@ -1,0 +1,39 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 2,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006514800000000001,
+ "wall_s": 16.8,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I did not run it against a Postgres instance, since no database is available here, so it is unverified beyond reading it.\n\n**Table design**\n- **Grain:** one row per order line, with primary key `(order_id, line_number)`.\n- **Kind:** transaction fact. `quantity` and `amount` are additive over every dimension.\n- **Keys:**\n  - `customer_key`, `product_key` and `order_date_key` hold the dimension surrogate keys, following the repo's data-modeling guidance. `customer_key` points at the SCD Type 2 version valid at order time.\n  - `order_date_key` is a YYYYMMDD integer into `dim_date`, so it works as the role-playing order date.\n- **Measures:** `quantity integer`, `amount numeric(14,2)`, and `currency_code char(3)` so the unit travels with the amount.\n- **Degenerate dimension:** `order_id` stays on the fact, with no table of its own.\n- **Housekeeping:** `loaded_at timestamptz` defaults to `now()`.\n- **Indexes:** one on each dimension key.\n\n**Things to know before running it**\n- The foreign keys reference `dim_customer`, `dim_product` and `dim_date`, which don't exist in this repo yet. Create those first, each with a `-1` unknown member so facts with late-arriving dimension rows aren't dropped.\n- I chose `integer` for quantity and `numeric(14,2)` for amount. If returns or negative quantities are possible, both still work; if lines can have fractional quantities, change `quantity` to `numeric`.\n\nI did not commit anything.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: orders\n-- Grain: one row per order line (order_id + line_number).\n-- Kind:  transaction fact. Measures are additive over every dimension.\n--\n-- Dimensions referenced (must exist first, each with a -1 \"unknown\" member):\n--   dim_customer  (customer_key, SCD Type 2)\n--   dim_product   (product_key)\n--   dim_date      (date_key, YYYYMMDD)\n--\n-- Keys hold the dimension SURROGATE key valid at order time, not the business key.\n-- order_id is a degenerate dimension (no table of its own).\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    -- Grain\n    order_id        bigint       NOT NULL,           -- degenerate dimension\n    line_number     integer      NOT NULL,\n\n    -- Foreign keys to dimensions\n    customer_key    integer      NOT NULL,\n    product_key     integer      NOT NULL,\n    order_date_key  integer      NOT NULL,           -- role-playing date key\n\n    -- Measures (additive)\n    quantity        integer      NOT NULL,\n    amount          numeric(14,2) NOT NULL,          -- line amount, in currency_code\n    currency_code   char(3)      NOT NULL,           -- keeps the unit beside the amount\n\n    -- Housekeeping\n    loaded_at       timestamptz  NOT NULL DEFAULT now(),\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number),\n    CONSTRAINT fk_fact_orders_customer FOREIGN KEY (customer_key)\n        REFERENCES dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product FOREIGN KEY (product_key)\n        REFERENCES dim_product (product_key),\n    CONSTRAINT fk_fact_orders_order_date FOREIGN KEY (order_date_key)\n        REFERENCES dim_date (date_key)\n);\n\n-- Joins and filters on the dimension keys and date.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key   ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key    ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date_key ON fact_orders (order_date_key);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

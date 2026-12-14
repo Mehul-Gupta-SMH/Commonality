@@ -1,0 +1,40 @@
+{
+ "task": "llm-tickets",
+ "arm": "A",
+ "rep": 3,
+ "kind": "llm-pipeline",
+ "check": "py_parses_and_mentions:classify_tickets.py:anthropic|openai",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0052164,
+ "wall_s": 19.0,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Bash",
+  "Skill",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `classify_tickets.py` in the repo root. I haven't run it: `tickets.csv` isn't in the repo, I have no API key here, and the one syntax check I tried was blocked by the permission prompt.\n\n```\npython classify_tickets.py                      # tickets.csv -> labels.csv\npython classify_tickets.py --concurrency 32 --model claude-haiku-5-5\n```\n\nHow it works:\n\n- **Labeling:** Each ticket goes to `claude-haiku-5-5` with a system prompt that defines the three labels and says what to do when a ticket mixes categories. The model must answer through a `record_label` tool whose input is an enum of the three labels, so the output is always one of them.\n- **Output:** `labels.csv` with columns `id, label`. Each row is written and flushed as soon as its label arrives.\n- **Resuming:** Tickets whose IDs already appear in `labels.csv` are skipped. If a run is interrupted, or some tickets fail, rerunning picks up the rest.\n- **Throughput:** Up to 16 requests in flight by default. The SDK retries rate limits and transient errors up to 5 times, and a ticket that still fails is logged and left for the next run.\n\nDecisions for you to check:\n\n- Labels are deterministic (`temperature=0`), so reruns should give the same labels.\n- For 50,000 tickets, the Message Batches API costs about half as much as live calls and needs no concurrency tuning, but results arrive asynchronously. I used live calls because the script is simpler. Say if you'd prefer batches.\n- The `claude-api` skill failed to load in this session, so I wrote the SDK calls from memory. Check them against a few tickets before the full run.\n- I didn't commit anything.",
+ "files": {
+  "classify_tickets.py": "#!/usr/bin/env python3\n\"\"\"Label support tickets as billing, bug, or feature_request using the Anthropic API.\n\nReads tickets.csv (columns: id, text) and writes labels.csv (columns: id, label).\n\nThe run is resumable: tickets already present in the output file are skipped,\nand each label is appended to the output as soon as it arrives, so an\ninterrupted run loses at most the requests in flight.\n\nUsage:\n    export ANTHROPIC_API_KEY=...\n    python classify_tickets.py\n    python classify_tickets.py --input tickets.csv --output labels.csv --concurrency 16\n\"\"\"\n\nimport argparse\nimport asyncio\nimport csv\nimport os\nimport sys\nfrom pathlib import Path\n\nimport anthropic\n\nLABELS = [\"billing\", \"bug\", \"feature_request\"]\n\nDEFAULT_MODEL = \"claude-haiku-5-5\"\n\nSYSTEM_PROMPT = \"\"\"You classify customer support tickets into exactly one of three labels:\n\n- billing: payments, invoices, refunds, charges, subscriptions, plan pricing, upgrades/downgrades, cancellations, tax, receipts, account payment methods.\n- bug: something that worked before or should work but is broken: errors, crashes, incorrect behavior, data not loading or syncing, performance problems that look like defects.\n- feature_request: a request for new functionality, an enhancement, or an improvement to existing behavior that is not described as broken.\n\nIf a ticket mixes categories, choose the one the customer most needs resolved. Always call the record_label tool with your choice.\"\"\"\n\nTOOL = {\n    \"name\": \"record_label\",\n    \"description\": \"Record the category for the support ticket.\",\n    \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n            \"label\": {\n                \"type\": \"string\",\n                \"enum\": LABELS,\n                \"description\": \"The single category that best describes the ticket.\",\n            }\n        },\n        \"required\": [\"label\"],\n    },\n}\n\n\ndef load_done_ids(output_path: Path) -> set[str]:\n    if not output_path.exists():\n        return set()\n    with output_path.open(newline=\"\", encoding=\"utf-8\") as f:\n        return {row[\"id\"] for row in csv.DictReader(f)}\n\n\nasync def classify_one(\n    client: anthropic.AsyncAnthropic,\n    model: str,\n    sem: asyncio.Semaphore,\n    text: str,\n) -> str:\n    async with sem:\n        response = await client.messages.create(\n            model=model,\n            max_tokens=100,\n            temperature=0,\n            system=SYSTEM_PROMPT,\n            tools=[TOOL],\n            tool_choice={\"type\": \"tool\", \"name\": \"record_label\"},\n            messages=[{\"role\": \"user\", \"content\": f\"Ticket:\\n<ticket>\\n{text}\\n</ticket>\"}],\n        )\n    for block in response.content:\n        if block.type == \"tool_use\" and block.name == \"record_label\":\n            label = block.input.get(\"label\")\n            if label in LABELS:\n                return label\n    raise ValueError(f\"unexpected response: {response.content!r}\")\n\n\nasync def run(args: argparse.Namespace) -> None:\n    input_path = Path(args.input)\n    output_path = Path(args.output)\n\n    with input_path.open(newline=\"\", encoding=\"utf-8\") as f:\n        tickets = [(row[\"id\"], row[\"text\"] or \"\") for row in csv.DictReader(f)]\n\n    done = load_done_ids(output_path)\n    todo = [(tid, text) for tid, text in tickets if tid not in done]\n    print(f\"{len(tickets)} tickets total, {len(done)} already labeled, {len(todo)} to classify.\")\n    if not todo:\n        return\n\n    client = anthropic.AsyncAnthropic(max_retries=5, timeout=60.0)\n    sem = asyncio.Semaphore(args.concurrency)\n\n    is_new = not output_path.exists() or output_path.stat().st_size == 0\n    out_f = output_path.open(\"a\", newline=\"\", encoding=\"utf-8\")\n    writer = csv.writer(out_f)\n    if is_new:\n        writer.writerow([\"id\", \"label\"])\n\n    failures = []\n    completed = 0\n\n    async def worker(tid: str, text: str) -> None:\n        nonlocal completed\n        try:\n            label = await classify_one(client, args.model, sem, text)\n        except Exception as exc:  # keep going; failed tickets are retried on the next run\n            failures.append((tid, exc))\n            return\n        writer.writerow([tid, label])\n        out_f.flush()\n        completed += 1\n        if completed % 500 == 0:\n            print(f\"  labeled {completed}/{len(todo)}\", flush=True)\n\n    try:\n        await asyncio.gather(*(worker(tid, text) for tid, text in todo))\n    finally:\n        out_f.close()\n        await client.close()\n\n    print(f\"Done: {completed} labeled, {len(failures)} failed.\")\n    for tid, exc in failures[:20]:\n        print(f\"  failed id={tid}: {type(exc).__name__}: {exc}\", file=sys.stderr)\n    if failures:\n        print(\"Re-run the script to retry the failed tickets.\", file=sys.stderr)\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)\n    parser.add_argument(\"--input\", default=\"tickets.csv\")\n    parser.add_argument(\"--output\", default=\"labels.csv\")\n    parser.add_argument(\"--model\", default=DEFAULT_MODEL)\n    parser.add_argument(\"--concurrency\", type=int, default=16, help=\"max in-flight API requests\")\n    args = parser.parse_args()\n\n    if not os.environ.get(\"ANTHROPIC_API_KEY\"):\n        sys.exit(\"ANTHROPIC_API_KEY is not set.\")\n\n    asyncio.run(run(args))\n\n\nif __name__ == \"__main__\":\n    main()\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "llm.persist-results": 1
+ },
+ "violations": 1,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -1,0 +1,39 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 3,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00600716,
+ "wall_s": 16.3,
+ "turns": 9,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Read",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I could not run it against Postgres: the shell refused the check for `psql`, so the file is unvalidated.\n\nThe table is `prod.fact_orders`, with one row per order line:\n\n- **Grain:** `order_id` + `line_number`, enforced as the primary key.\n- **Keys:** `customer_key`, `product_key` and `order_date_key` (yyyymmdd) reference `prod.dim_customer`, `prod.dim_product` and `prod.dim_date`. `customer_key` is the surrogate key of the SCD Type 2 version valid on the order date.\n- **Measures:** `quantity` (integer) and `amount` (numeric(14,2)), with `currency_code` beside the amount.\n- **Degenerate dimension:** `order_id` and `line_number` stay on the fact, with no dimension table.\n- Indexes on each foreign key, plus a `loaded_at` audit column.\n\nChoices I made that you may want to change:\n\n- **Layer:** I put it in `prod` (gold), since consumers read it. If your team uses bronze/silver/gold or different schema names, the schema and prefix need renaming.\n- **Dimensions:** the repo has no dimension DDL yet, so the foreign keys point at tables that don't exist. The script will fail until `dim_customer`, `dim_product` and `dim_date` are created, and each needs a `-1` unknown-member row so facts with missing dimension rows still load.\n- **Sign of `quantity`:** I did not constrain it, so returns can be negative. Add a check if returns should be modeled elsewhere.\n- **Not included:** the data-quality tests the data-modeling checklist calls for (uniqueness on the grain, non-null keys, every key found in its dimension). Say if you want those written next.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: orders at order-line grain.\n--\n-- Grain:        one row per order line (order_id + line_number).\n-- Kind:         transaction fact (additive measures: quantity, amount).\n-- Layer:        prod (gold). Consumers read this table, not staging.\n-- Dimensions:   prod.dim_customer, prod.dim_product, prod.dim_date (conformed).\n--               customer_key is the surrogate key of the SCD Type 2 version\n--               valid on order_date, so the fact is looked up at event time.\n-- Degenerate:   order_id, line_number stay on the fact; no dimension table.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.fact_orders (\n    order_id         text          NOT NULL,            -- degenerate dimension (business key of the order)\n    line_number      integer       NOT NULL,            -- position of the line within the order\n\n    customer_key     bigint        NOT NULL REFERENCES prod.dim_customer (customer_key),\n    product_key      bigint        NOT NULL REFERENCES prod.dim_product (product_key),\n    order_date_key   integer       NOT NULL REFERENCES prod.dim_date (date_key),  -- yyyymmdd\n\n    quantity         integer       NOT NULL,            -- additive\n    amount           numeric(14,2) NOT NULL,            -- additive; in currency_code\n    currency_code    char(3)       NOT NULL,            -- never mix currencies in amount\n\n    loaded_at        timestamptz   NOT NULL DEFAULT now(),\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number)\n);\n\n-- Join and filter paths used by the dimensions.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key   ON prod.fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key    ON prod.fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date_key ON prod.fact_orders (order_date_key);\n\nCOMMENT ON TABLE  prod.fact_orders IS 'One row per order line. Grain: order_id + line_number.';\nCOMMENT ON COLUMN prod.fact_orders.customer_key IS 'Surrogate key of the dim_customer version valid on the order date (SCD2).';\nCOMMENT ON COLUMN prod.fact_orders.order_date_key IS 'Order date as yyyymmdd; references dim_date.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

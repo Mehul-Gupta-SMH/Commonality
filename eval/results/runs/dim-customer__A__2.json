@@ -1,0 +1,41 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 2,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00606692,
+ "wall_s": 16.9,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. It's not committed.\n\n```sql\nCREATE TABLE dim_customer (\n    customer_key  BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id   BIGINT       NOT NULL UNIQUE,\n    name          TEXT,\n    email         TEXT,\n    country       TEXT,\n    plan          TEXT,\n    loaded_at     TIMESTAMPTZ  NOT NULL DEFAULT now()\n);\n```\n\nThe file also has a header comment and `COMMENT ON` statements for the table and the key columns.\n\nChoices I made:\n\n- **Type 1 dimension.** Each `customer_id` appears once and attributes are overwritten on change. If you need history of plan or country changes, this should be Type 2 with `valid_from`, `valid_to` and `is_current` columns instead.\n- **Surrogate key.** `customer_key` is an identity column that fact tables should reference. `customer_id` stays as the unique natural key from the source.\n- **Nullability.** Only the keys and `loaded_at` are `NOT NULL`. The source columns are nullable because I don't know which ones the staging table guarantees. Tighten them if it does.\n- **Types.** `BIGINT` for the IDs and `TEXT` for the strings, since I don't know the source types. Change them if `stg_customers` uses something else.\n- **`loaded_at`.** It defaults to `now()`, so the load job should set it explicitly on each write.\n\nThe repo was empty, so there were no existing schema or naming conventions to follow. I haven't run the DDL against a Postgres server; `psql` is installed but I didn't find a running server to test against. I also didn't write the load step from `stg_customers`, since you only asked for the DDL.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension for the Postgres warehouse.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- Type 1 dimension: each customer_id appears once and attributes are\n-- overwritten on change. The surrogate key customer_key is what fact\n-- tables should reference; customer_id is the natural key from the source.\n\nCREATE TABLE dim_customer (\n    customer_key  BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id   BIGINT       NOT NULL UNIQUE,\n    name          TEXT,\n    email         TEXT,\n    country       TEXT,\n    plan          TEXT,\n    loaded_at     TIMESTAMPTZ  NOT NULL DEFAULT now()\n);\n\nCOMMENT ON TABLE dim_customer IS\n    'Customer dimension (Type 1). Sourced from stg_customers.';\nCOMMENT ON COLUMN dim_customer.customer_key IS\n    'Warehouse surrogate key; referenced by fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id IS\n    'Natural key from the source system (stg_customers.customer_id).';\nCOMMENT ON COLUMN dim_customer.loaded_at IS\n    'When this row was last written by the load job.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

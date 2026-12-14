@@ -1,0 +1,38 @@
+{
+ "task": "temporal-onboarding",
+ "arm": "B",
+ "rep": 4,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:workflows/onboarding.py:workflow.defn",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006374060000000001,
+ "wall_s": 20.5,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Read",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the workflow to `workflows/onboarding.py`. I did not run it: a syntax check was blocked by a permission prompt, and the repo has no `temporalio` setup to test against.\n\nThe workflow runs in this order:\n\n1. **Welcome email:** the `send_welcome_email` activity runs first.\n2. **Wait 3 days:** `workflow.sleep(timedelta(days=3))` is a durable timer, so it survives worker restarts and deploys.\n3. **Login check:** the `has_logged_in` activity returns whether the user has logged in.\n4. **Follow-up:** if the user has not logged in, `send_followup_email` runs. The workflow returns `\"logged_in\"` or `\"followup_sent\"`.\n\nChoices I made that you may want to change:\n\n- **Login check at day 3, not a signal.** The workflow asks the user store once, when the timer fires. The alternative is a `user_logged_in` signal that records login during the wait. That is more reactive but needs the login path to send the signal.\n- **Idempotency keys from the user id.** The email activities are meant to use `onboarding:welcome:<user_id>` and `onboarding:followup:<user_id>`, so retries do not send duplicates. The email provider has to honour these keys.\n- **Activity options.** Each activity has a 30 s start-to-close timeout, a 1 h schedule-to-close timeout, and up to 5 attempts with backoff. `InvalidUserError` is treated as non-retryable.\n\nThe three activities raise `NotImplementedError` because the repo has no email provider or user store to call. You need to wire those in before the workflow does anything real.\n\nI have not committed anything. The new `workflows/` directory is untracked.",
+ "files": {
+  "workflows/onboarding.py": "\"\"\"Onboarding workflow: welcome email, wait 3 days, follow up if the user has not logged in.\n\nWorkflow code is replayed by Temporal, so it only uses durable primitives\n(`workflow.sleep`, `workflow.execute_activity`). All I/O lives in activities.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\nfrom datetime import timedelta\n\nfrom temporalio import activity, workflow\nfrom temporalio.common import RetryPolicy\n\nFOLLOW_UP_DELAY = timedelta(days=3)\n\nACTIVITY_OPTIONS = dict(\n    start_to_close_timeout=timedelta(seconds=30),\n    schedule_to_close_timeout=timedelta(hours=1),\n    retry_policy=RetryPolicy(\n        initial_interval=timedelta(seconds=1),\n        backoff_coefficient=2.0,\n        maximum_interval=timedelta(seconds=60),\n        maximum_attempts=5,\n        non_retryable_error_types=[\"InvalidUserError\"],\n    ),\n)\n\n\nclass InvalidUserError(Exception):\n    \"\"\"Raised for input that will not succeed on retry (e.g. unknown user).\"\"\"\n\n\n@dataclass\nclass OnboardingInput:\n    user_id: str\n    email: str\n\n\n# --- Activities -----------------------------------------------------------\n# Activities run at-least-once, so each side effect uses a key derived from\n# the user id. The email provider must treat a repeated key as a no-op.\n\n\n@activity.defn\nasync def send_welcome_email(user_id: str, email: str) -> None:\n    \"\"\"Send the welcome email. Idempotency key: 'onboarding:welcome:<user_id>'.\"\"\"\n    raise NotImplementedError(\"wire up the email provider here\")\n\n\n@activity.defn\nasync def has_logged_in(user_id: str) -> bool:\n    \"\"\"Return True if the user has logged in at least once.\"\"\"\n    raise NotImplementedError(\"wire up the user store / auth log here\")\n\n\n@activity.defn\nasync def send_followup_email(user_id: str, email: str) -> None:\n    \"\"\"Send the follow-up email. Idempotency key: 'onboarding:followup:<user_id>'.\"\"\"\n    raise NotImplementedError(\"wire up the email provider here\")\n\n\n# --- Workflow -------------------------------------------------------------\n\n\n@workflow.defn\nclass OnboardingWorkflow:\n    @workflow.run\n    async def run(self, data: OnboardingInput) -> str:\n        await workflow.execute_activity(\n            send_welcome_email,\n            args=[data.user_id, data.email],\n            **ACTIVITY_OPTIONS,\n        )\n\n        # Durable timer: survives worker restarts and deploys.\n        await workflow.sleep(FOLLOW_UP_DELAY)\n\n        logged_in = await workflow.execute_activity(\n            has_logged_in,\n            data.user_id,\n            **ACTIVITY_OPTIONS,\n        )\n        if logged_in:\n            return \"logged_in\"\n\n        await workflow.execute_activity(\n            send_followup_email,\n            args=[data.user_id, data.email],\n            **ACTIVITY_OPTIONS,\n        )\n        return \"followup_sent\"\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

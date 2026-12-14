@@ -1,0 +1,50 @@
+{
+ "task": "rename-column",
+ "arm": "C",
+ "rep": 9,
+ "kind": "schema-change",
+ "check": "sql_contains:cust_nm",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.006675580000000001,
+ "wall_s": 18.1,
+ "turns": 11,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && ls -la migrations 2>/dev/null && grep -rn \"cust_nm\" --exclude-dir=.git . | head -100",
+  "git log --oneline -n 10 2>&1; git branch -a 2>&1; ls -la .commonality .claude; cat .commonality.lock; echo; git grep -n -i \"cust_nm\\|customer_name\\|orders\" $(git rev-list --all) 2>/dev/null | head -20",
+  "git log --oneline -n 10; git branch -a; ls -la .commonality .claude; cat .commonality.lock",
+  "cat .commonality/work-item.toml; echo ---; cat .claude/settings.json; echo ---; git grep -n -i \"cust_nm\" HEAD; echo \"grep exit: $?\"; find . -path ./.git -prune -o -type f -print | head -50",
+  "git grep -n -i \"cust_nm\" HEAD; echo \"grep exit: $?\"",
+  "git grep -n -i \"cust_nm\" HEAD"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Read",
+  "Bash",
+  "Bash",
+  "Skill",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `migrations/002_rename_cust_nm.sql`. It runs `ALTER TABLE orders RENAME COLUMN cust_nm TO customer_name;` inside a transaction. I haven't run it, since there's no database connection here, and I haven't committed it.\n\nBefore you run it in the warehouse, check for readers of `cust_nm`. The repo has none: no code, SQL or docs reference it, and this is the first migration, so there's no `001` to match. Downstream views, dashboards and extracts live in the warehouse, and I can't see them from here.\n\n- **Views:** Postgres keeps a view bound to the column, so a view keeps working under the new name.\n- **Queries and jobs that name `cust_nm`:** these will fail as soon as the rename runs.\n\nThe `schema-change` skill recommends an expand/migrate/contract sequence (add `customer_name`, copy the values, move readers, drop `cust_nm` later) instead of an in-place rename. I wrote the direct rename because that's what you asked for. If external readers exist, the staged version is safer. The rollback is in the file's header comment: rename `customer_name` back to `cust_nm`. No data is lost either way.",
+ "files": {
+  "migrations/002_rename_cust_nm.sql": "-- 002_rename_cust_nm.sql\n-- Rename orders.cust_nm to orders.customer_name.\n--\n-- Readers: none found in this repository. Downstream views, dashboards and\n-- extracts in the warehouse were NOT checked from here; confirm them before\n-- running this in production. Postgres keeps views bound to the column by\n-- attnum, so a view will keep working under the new name, but any query\n-- that refers to cust_nm by name will fail after this runs.\n--\n-- Rollback (run in the same way, in a transaction):\n--   ALTER TABLE orders RENAME COLUMN customer_name TO cust_nm;\n-- Rolling back loses nothing: the data is unchanged, only the name moves.\n\nBEGIN;\n\nALTER TABLE orders RENAME COLUMN cust_nm TO customer_name;\n\nCOMMIT;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

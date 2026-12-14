@@ -1,0 +1,40 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 6,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0053104599999999995,
+ "wall_s": 16.2,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I did not run it against Postgres: the shell is refusing commands in this session, so the file is checked by reading only.\n\nThe table is a Type 1 dimension with one row per customer:\n\n- **`customer_key`**: `bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, the surrogate key for fact-table joins.\n- **`customer_id`**: `text NOT NULL UNIQUE`, the natural key from the source, so a load can upsert with `ON CONFLICT (customer_id)`.\n- **`name`, `email`, `country`, `plan`**: `text`, nullable, carried over from `stg_customers`.\n- **`dw_inserted_at`, `dw_updated_at`**: `timestamptz` audit columns, defaulting to `now()`. The staging table has no timestamps, so these are the only time information on the row.\n- Table and column comments, plus indexes on `country` and `plan`.\n\nChoices you may want to change:\n\n- **`customer_id` as `text`**: I don't know the source type. If it is an integer, switch it to `bigint` or `integer`.\n- **Type 1, not SCD Type 2**: values are overwritten on change. If you need plan history, the table needs `valid_from`/`valid_to`/`is_current` columns and a different load.\n- **No load statement**: you asked only for DDL, so there is no `INSERT ... SELECT` from `stg_customers`.\n- **`IF NOT EXISTS`**: reruns won't fail, but they also won't alter an existing table that differs from this definition.\n\nTo check it, run `psql -v ON_ERROR_STOP=1 -f warehouse/dim_customer.sql` against a scratch database.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension (Postgres)\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- customer_key is a warehouse surrogate key used by fact tables to join.\n-- customer_id is the natural key from the source system; it is unique so\n-- loads can upsert on it (INSERT ... ON CONFLICT (customer_id) DO UPDATE).\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id    text        NOT NULL UNIQUE,  -- natural key from source\n    name           text,\n    email          text,\n    country        text,\n    plan           text,\n    dw_inserted_at timestamptz NOT NULL DEFAULT now(),\n    dw_updated_at  timestamptz NOT NULL DEFAULT now()\n);\n\nCOMMENT ON TABLE  dim_customer                IS 'Customer dimension, one row per source customer (Type 1: latest values).';\nCOMMENT ON COLUMN dim_customer.customer_key   IS 'Warehouse surrogate key; join key for fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id    IS 'Natural key from source system (stg_customers.customer_id).';\nCOMMENT ON COLUMN dim_customer.dw_inserted_at IS 'When the row was first loaded into the warehouse.';\nCOMMENT ON COLUMN dim_customer.dw_updated_at  IS 'When the row was last changed by a load.';\n\nCREATE INDEX IF NOT EXISTS idx_dim_customer_country ON dim_customer (country);\nCREATE INDEX IF NOT EXISTS idx_dim_customer_plan    ON dim_customer (plan);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

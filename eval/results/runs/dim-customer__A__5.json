@@ -1,0 +1,38 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 5,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0045828,
+ "wall_s": 12.7,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the customer dimension DDL to `/tmp/evallab-vmelzewl/warehouse/dim_customer.sql`.\n\nThe table design:\n\n- **Surrogate key:** `customer_key`, an identity column that fact tables should reference.\n- **Natural key:** `customer_id` from `stg_customers`, `NOT NULL` with a unique constraint.\n- **Attributes:** `name`, `email`, `country`, `plan`, all typed as `TEXT` and nullable, mirroring staging.\n- **Audit:** `loaded_at TIMESTAMPTZ`, set on each load.\n- **Comments:** `COMMENT ON` statements for the table and key columns.\n\nI chose a Type 1 dimension, meaning changes overwrite the existing row and no history is kept. You didn't specify whether you need history. If you do, I can make it Type 2 with `valid_from`, `valid_to` and `is_current` columns.\n\nThe file also has a commented-out upsert (`INSERT ... ON CONFLICT (customer_id) DO UPDATE`) showing how to load from staging. It's commented out because you asked only for the DDL.\n\nI couldn't run the DDL against Postgres because `psql` isn't installed in this environment, so it's untested. The repo was otherwise empty, so I had no existing naming or schema conventions to follow. I haven't committed the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension (Type 1: current state only, overwritten on change).\n-- Source: stg_customers(customer_id, name, email, country, plan)\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- warehouse surrogate key\n    customer_id    TEXT        NOT NULL,                             -- natural key from source system\n    name           TEXT,\n    email          TEXT,\n    country        TEXT,\n    plan           TEXT,\n    loaded_at      TIMESTAMPTZ NOT NULL DEFAULT now(),               -- when this row was last written\n    CONSTRAINT dim_customer_customer_id_uq UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  dim_customer              IS 'Customer dimension, one row per customer (Type 1).';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Surrogate key used by fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id  IS 'Natural key from the source system (stg_customers.customer_id).';\nCOMMENT ON COLUMN dim_customer.loaded_at    IS 'Timestamp of the last load that wrote this row.';\n\n-- Example upsert from staging (run per load):\n-- INSERT INTO dim_customer (customer_id, name, email, country, plan, loaded_at)\n-- SELECT customer_id, name, email, country, plan, now()\n-- FROM stg_customers\n-- ON CONFLICT (customer_id) DO UPDATE\n--   SET name      = EXCLUDED.name,\n--       email     = EXCLUDED.email,\n--       country   = EXCLUDED.country,\n--       plan      = EXCLUDED.plan,\n--       loaded_at = EXCLUDED.loaded_at;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

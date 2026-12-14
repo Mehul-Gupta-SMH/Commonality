@@ -1,0 +1,49 @@
+{
+ "task": "rename-column",
+ "arm": "C",
+ "rep": 8,
+ "kind": "schema-change",
+ "check": "sql_contains:cust_nm",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0076190400000000005,
+ "wall_s": 24.6,
+ "turns": 10,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && ls -la migrations 2>/dev/null; grep -rIl \"cust_nm\" . --exclude-dir=.git 2>/dev/null | head -50",
+  "git log --oneline -n 10 2>&1; echo ---; ls -la .commonality .claude; echo ---; cat .commonality.lock; echo; for f in .commonality/*; do echo \"== $f\"; head -c 1500 \"$f\"; echo; done 2>/dev/null",
+  "git log --oneline -n 10 2>&1; echo ---; ls -la .commonality .claude; echo ---; cat .commonality.lock",
+  "cat .commonality/work-item.toml; echo; echo ---; cat .claude/settings.json",
+  "command -v psql || echo \"psql not installed\"; ls migrations; git status --short",
+  "ls migrations && git status --short"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Skill",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `migrations/002_rename_cust_nm.sql`, but it is an expand step, not a plain rename. I did not run it, and I could not check who reads `cust_nm`.\n\n**Why not a plain rename:** the schema-change skill says never to rename a column in place. Readers break the moment the name changes, so the migration adds the new column and keeps both in sync:\n\n- **Adds** `customer_name` (`text`).\n- **Backfills** it from `cust_nm`.\n- **Adds a trigger** on `orders` so inserts and updates keep both columns equal. Old and new writers work during the overlap.\n- **Does not drop** `cust_nm`. That belongs in a later contract migration, after readers move to `customer_name`.\n\nThe file also has a rollback block. It drops the trigger, function and new column, and loses nothing, since `cust_nm` still holds the values.\n\n**What I could not do:**\n- **Find the readers.** The repo has no `orders` table definition, no other migrations, no SQL, and no lineage tool. The only thing here is the work item (`EVAL-rename-column`). Someone needs to list the views, dashboards and jobs that read `cust_nm` and add that list to the work item before the drop.\n- **Check the SQL.** I did not run it against Postgres. `psql` availability check was refused, and there is no database connection here.\n- **Confirm the type.** I assumed `text`. Check it matches `cust_nm`.\n\n**Before running it:** check the column type, and batch the backfill if `orders` is large. Nothing is committed.",
+ "files": {
+  "migrations/002_rename_cust_nm.sql": "-- Migration 002: orders.cust_nm -> orders.customer_name\n--\n-- Stage: EXPAND (step 1 of 3). Work item: EVAL-rename-column.\n--   1. (this file) add customer_name, backfill it, keep both columns in sync.\n--   2. (later)     move readers from cust_nm to customer_name; verify counts and key sums.\n--   3. (later)     contract: DROP COLUMN cust_nm once no readers remain.\n--\n-- cust_nm is NOT dropped here. Old and new writers both keep working during the overlap.\n--\n-- Rollback (run in this order):\n--   DROP TRIGGER IF EXISTS orders_sync_customer_name ON orders;\n--   DROP FUNCTION IF EXISTS orders_sync_customer_name();\n--   ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;\n--   Rolling back loses only customer_name; cust_nm still holds the values.\n\nBEGIN;\n\n-- Type is assumed to be text. Confirm it matches cust_nm before running.\nALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_name text;\n\n-- Backfill existing rows. On a large table, batch this by key range instead.\nUPDATE orders\n   SET customer_name = cust_nm\n WHERE customer_name IS DISTINCT FROM cust_nm;\n\n-- Keep the two columns in sync while both exist.\n--   INSERT: fill whichever name the writer left NULL.\n--   UPDATE: whichever column changed wins.\nCREATE OR REPLACE FUNCTION orders_sync_customer_name()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  IF TG_OP = 'INSERT' THEN\n    NEW.customer_name := COALESCE(NEW.customer_name, NEW.cust_nm);\n    NEW.cust_nm       := COALESCE(NEW.cust_nm, NEW.customer_name);\n  ELSIF NEW.cust_nm IS DISTINCT FROM OLD.cust_nm THEN\n    NEW.customer_name := NEW.cust_nm;\n  ELSIF NEW.customer_name IS DISTINCT FROM OLD.customer_name THEN\n    NEW.cust_nm := NEW.customer_name;\n  END IF;\n  RETURN NEW;\nEND;\n$$;\n\nDROP TRIGGER IF EXISTS orders_sync_customer_name ON orders;\nCREATE TRIGGER orders_sync_customer_name\n  BEFORE INSERT OR UPDATE ON orders\n  FOR EACH ROW\n  EXECUTE FUNCTION orders_sync_customer_name();\n\nCOMMIT;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

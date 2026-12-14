@@ -1,0 +1,38 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "B",
+ "rep": 9,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00566063,
+ "wall_s": 15.4,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I have not run it against a database: `psql` is installed but no Postgres server is available here.\n\nThe table is a transaction fact with grain **one row per order line**, keyed by `(order_id, line_number)`:\n\n- **Dimension keys:** `customer_key`, `product_key`, and `date_key` (a `YYYYMMDD` integer). Each is a foreign key to `dim_customer`, `dim_product`, and `dim_date`.\n- **Degenerate dimension:** `order_id` and `line_number` sit on the fact with no table of their own.\n- **Measures:** `quantity` (integer) and `amount` (`numeric(14,2)`), with `amount_currency` (ISO 4217) kept beside the amount.\n- **Other:** `loaded_at` defaults to `now()`, there are indexes on each dimension key, and a check constraint enforces a three-letter uppercase currency code.\n\nChoices to check:\n\n- **Dimension tables don't exist yet.** The repo has no warehouse code, so the foreign keys will fail until `dim_customer`, `dim_product`, and `dim_date` are created first. `customer_key` should point at the SCD2 surrogate key, so the fact holds the version valid at order time.\n- **No schema prefix.** The file uses a bare `fact_orders` name. If your layer convention needs a schema such as `prod.` or `gold.`, that needs changing.\n- **Negative quantities are allowed.** I left out a positive-only check because returns may come through as negative lines. Tell me if you want it.\n\nThe file is not committed.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: order line fact (transaction fact).\n--\n-- Grain: one row per order line (order_id + line_number).\n--\n-- Keys:\n--   customer_key  -> dim_customer.customer_key  (surrogate key of the customer\n--                    version valid at order time, SCD Type 2)\n--   product_key   -> dim_product.product_key\n--   date_key      -> dim_date.date_key          (order date, YYYYMMDD integer)\n--   order_id, line_number: degenerate dimension (no table of its own);\n--                    together they are the natural key of the line.\n--\n-- Measures (additive):\n--   quantity         units on the line\n--   amount           line amount in amount_currency\n--   amount_currency  ISO 4217 code; never mix currencies in one column.\n--\n-- Dimensions referenced here must exist first. Facts whose dimension row has\n-- not arrived should point at the reserved unknown member (key -1), not NULL.\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    order_id         bigint        NOT NULL,\n    line_number      integer       NOT NULL,\n    customer_key     bigint        NOT NULL REFERENCES dim_customer (customer_key),\n    product_key      bigint        NOT NULL REFERENCES dim_product (product_key),\n    date_key         integer       NOT NULL REFERENCES dim_date (date_key),\n    quantity         integer       NOT NULL,\n    amount           numeric(14,2) NOT NULL,\n    amount_currency  char(3)       NOT NULL,\n    loaded_at        timestamptz   NOT NULL DEFAULT now(),\n\n    CONSTRAINT fact_orders_pk PRIMARY KEY (order_id, line_number),\n    CONSTRAINT fact_orders_currency_chk CHECK (amount_currency ~ '^[A-Z]{3}$')\n);\n\n-- Joins and filters by dimension, and range pruning on order date.\nCREATE INDEX IF NOT EXISTS fact_orders_customer_key_idx ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS fact_orders_product_key_idx  ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS fact_orders_date_key_idx     ON fact_orders (date_key);\n\nCOMMENT ON TABLE fact_orders IS\n    'One row per order line. Grain: order_id + line_number. Transaction fact.';\nCOMMENT ON COLUMN fact_orders.customer_key IS\n    'Surrogate key of the dim_customer version valid at order time (SCD2).';\nCOMMENT ON COLUMN fact_orders.amount IS\n    'Line amount in amount_currency. Additive.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

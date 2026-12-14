@@ -1,0 +1,39 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 4,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00716728,
+ "wall_s": 18.6,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I did not run it against a Postgres server, so it is checked by reading only.\n\nThe table is a Type 2 slowly changing dimension, since that is the default in the repo's data-modeling guidance:\n\n- **Grain:** one row per `customer_id` per version of its attributes.\n- **Keys:** `customer_key` is an identity surrogate key. `customer_id` is the business key from the source.\n- **Attributes:** `name`, `email`, `country`, `plan`, copied from `stg_customers`.\n- **History:** `effective_from`, `effective_to` (open-ended at `9999-12-31`) and `is_current`.\n- **Constraints:**\n  - A unique index on `(customer_id, effective_from)`.\n  - A partial unique index allowing one current row per customer.\n  - An exclusion constraint so a customer's versions cannot overlap. It needs the `btree_gist` extension, which the file creates.\n- **Unknown member:** a reserved row with key `-1` so facts whose customer has not arrived still join.\n\nDecisions for you to check:\n\n- **Column types:** `stg_customers` types were not given, so I assumed `customer_id` is `BIGINT` and the text fields are `TEXT`. Adjust if the source differs.\n- **No load logic:** the file only creates the table. Staging has no change timestamp, so populating `effective_from` needs a load timestamp or a source updated-at column. That is the first thing the SCD2 load needs.\n- **Email is personal data:** it is included because you asked for it. You may want to restrict access or mask it in downstream layers.\n- **Not committed:** the file is in the working tree only.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension, Type 2 slowly changing.\n-- Grain: one row per customer_id per version of its descriptive attributes.\n-- Source: stg_customers(customer_id, name, email, country, plan).\n--\n-- Facts join to the version valid at event time:\n--   JOIN dim_customer c\n--     ON c.customer_id = f.customer_id\n--    AND f.event_date >= c.effective_from\n--    AND f.event_date <  c.effective_to\n-- is_current is a convenience filter only, not the join condition for history.\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id    BIGINT       NOT NULL,                            -- business key from source\n    name           TEXT,\n    email          TEXT,\n    country        TEXT,\n    plan           TEXT,\n    effective_from TIMESTAMPTZ  NOT NULL,\n    effective_to   TIMESTAMPTZ  NOT NULL DEFAULT TIMESTAMPTZ '9999-12-31 00:00:00+00',\n    is_current     BOOLEAN      NOT NULL DEFAULT TRUE,\n    CONSTRAINT dim_customer_valid_range CHECK (effective_to > effective_from)\n);\n\n-- One version starts at a given time for a customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_id_from_uq\n    ON dim_customer (customer_id, effective_from);\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_uq\n    ON dim_customer (customer_id)\n    WHERE is_current;\n\n-- Versions of one customer must not overlap or leave gaps; enforce overlap at the\n-- database level with an exclusion constraint (requires btree_gist).\nCREATE EXTENSION IF NOT EXISTS btree_gist;\nALTER TABLE dim_customer\n    ADD CONSTRAINT dim_customer_no_overlap\n    EXCLUDE USING gist (\n        customer_id WITH =,\n        tstzrange(effective_from, effective_to, '[)') WITH &&\n    );\n\n-- Unknown member: reserved row so facts whose customer has not arrived still join.\nINSERT INTO dim_customer\n    (customer_key, customer_id, name, email, country, plan,\n     effective_from, effective_to, is_current)\nOVERRIDING SYSTEM VALUE\nVALUES\n    (-1, -1, 'Unknown', NULL, NULL, NULL,\n     TIMESTAMPTZ '1900-01-01 00:00:00+00', TIMESTAMPTZ '9999-12-31 00:00:00+00', TRUE)\nON CONFLICT (customer_key) DO NOTHING;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -4,6 +4,12 @@
 
 # Commonality
 
+<p align="center">
+  <img src="docs/assets/demo.svg" alt="Animated terminal recording in four scenes: a work item picks the rules; an agent write of dim_customer.sql without SCD2 columns is refused before the file exists and the agent then adds them; a shell heredoc that writes a rule-breaking file is flagged after it runs; commonality check exits 1 in CI." width="100%">
+</p>
+
+<sub>Recorded from real runs, not mocked. Scene 2 is a live `claude -p` run with a small model (haiku, about a cent); scene 3 replays the hook payloads through `commonality hook` around a real shell heredoc; scene 4 is the real `commonality check`. Long agent replies are trimmed (omitted lines marked `[...]`) and lab paths shortened. Raw transcript: [demo-transcript.txt](docs/assets/demo-transcript.txt). [Still frame](docs/assets/demo-poster.png).</sub>
+
 *The wiki says dimension tables keep history. The agent never read the wiki.*
 
 You know the rule. "Dimensions keep history." It is in the wiki, in `AGENTS.md`, in the onboarding doc. Nobody reads them. The agent reads them, agrees, and writes `CREATE TABLE dim_customer (id INT, name TEXT)`.
@@ -34,10 +40,18 @@ The agent reads that, tells you which rule fired, and offers the two ways out: a
 Three layers, one rule set.
 
 1. **Gate.** A `PreToolUse` hook blocks edits until the rules are installed and current. It also works out the file as it would be after a `Write`, `Edit` or `MultiEdit`, and refuses the edit if it breaks a `block` rule. If `commonality` is missing where the agent runs, the hook blocks with an install message. It does not quietly do nothing.
-2. **Check.** A `PostToolUse` hook runs the rules on what was edited. `block` rules stop the agent. `warn` rules are handed to it as context.
+2. **Check.** A `PostToolUse` hook runs the rules on what was edited. `block` rules stop the agent. `warn` rules are handed to it as context. A shell command can write any file without the edit hooks seeing it, so a `Bash` hook pair records which files git sees as changed before the command and checks the ones it touched afterwards, against the rules and the work item's scope. It does not parse the command.
 3. **Backstop.** `commonality check` in CI runs every rule over the repo and fails on a violation, a stale lock, a tampered skill, or a change outside the work item's scope.
 
 Hooks are a guardrail. CI is the wall. Keep both.
+
+## Direction
+
+Commonality is being built for data engineering work first. More pieces for it will keep being added. The aim is for it to grow, step by step, into something close to a harness for this work: work items, rules, skills, enforcement and checks in one place. That is a direction, not a claim about what exists today.
+
+**Today:** work items from tickets (`kind`, `scope`); rules for dimension tables, backfills, LLM batch jobs and Airflow / Temporal orchestration; skills for modeling, schema change, SQL review, data quality, ticket updates and handoff; hooks and a CI check that enforce them. Claude Code only.
+
+**Next** (tracked in [#13](https://github.com/Mehul-Gupta-SMH/Commonality/issues/13)): a pre-run check on shell commands ([#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15)), a human-only escape hatch ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)), a way out of a lockout ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)), better rule coverage ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19), [#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)), shared rule packs, scope from the ticket ([#4](https://github.com/Mehul-Gupta-SMH/Commonality/issues/4)), and a measurement of whether any of it changes what agents produce ([#10](https://github.com/Mehul-Gupta-SMH/Commonality/issues/10)). PolyQL lineage and CommonMemO memory are ideas on the roadmap; neither is built.
 
 ## Install
 
@@ -86,6 +100,16 @@ kinds = ["backfill"]               # optional: only while the active work item h
 ```
 
 A rule needs `id`, `message`, `applies_to`, and at least one of `require` / `forbid`. Adding, changing or removing one is a pull request.
+
+**Python AST option.** A rule can also name a built-in matcher, which uses Python's `ast` module instead of the regexes:
+
+```toml
+python = "call-in-loop"                       # or "call-at-import", "call-in-decorated-class"
+calls = ["*.chat.completions.create"]         # call-name globs; `*` also matches dots
+decorator = "*workflow.defn"                  # only for "call-in-decorated-class"
+```
+
+Names are resolved through the file's imports, so `from datetime import datetime as dt` then `dt.now()` is `datetime.datetime.now`. If the file does not parse, the rule's `require` / `forbid` regexes run instead, so a broken file is never checked less than before. Rules without `python` work exactly as before, in `rules_dir` too. Three built-in rules use it: `llm.batch-not-loop`, `orchestration.airflow-no-toplevel-now` and `orchestration.temporal-deterministic`. What the matchers still cannot do: follow a call into a helper (a loop that calls `one()` which calls the LLM; a clock read in a function that the DAG file calls at the top level), see through a `lambda`, `map()` or a variable holding the client method, or tell scopes apart when the same name is imported twice. It is Python only.
 
 ## Work items
 
@@ -170,9 +194,18 @@ skills_dir = "team-skills"         # extra skills, as above
 [[disable]]
 id = "data.scd2-dimensions"
 reason = "Type 1 by design: this warehouse keeps no history"   # required
+
+[[disable_skill]]
+id = "sql-review"
+reason = "We run sqlfluff in CI instead"                       # required
+
+kinds = ["ml-training"]            # work-item kinds of your own that no rule or skill names
+strict_kinds = true                # an unknown kind is an error, not a warning
 ```
 
-Every exception is auditable: disabling a rule without a written reason is an error. Run `commonality init` after changing rules, skills or the overlay to refresh the lock. Who may change them is your organisation's call; commonality records which set is in force.
+Every exception is auditable: disabling a rule or a skill without a written reason is an error. A skill that was installed before you disabled it is removed by the next `commonality init`.
+
+A work item whose `kind` matches no rule or skill (say `backfil`) gets only the always-on ones, which is easy to miss. `commonality work` and `commonality check` say so, and suggest the nearest known kind. Run `commonality init` after changing rules, skills or the overlay to refresh the lock. Who may change them is your organisation's call; commonality records which set is in force.
 
 ## Commands
 
@@ -183,36 +216,21 @@ Every exception is auditable: disabling a rule without a written reason is an er
 | `commonality work [FILE \| --clear]` | Activate, show or clear the work item. Swaps the skills to match its kind. |
 | `commonality hook` | Called by the agent harness. Not run by hand. |
 
+A bad rule, skill or overlay prints one line (`commonality: <message>`) and exits 1. Add `--debug` for the traceback. If the rules cannot be loaded while the agent is working, the hook blocks edits with that message rather than skipping the checks.
+
 ## Limits
 
 Said plainly, because a guardrail you over-trust is worse than none.
 
-- **A shell command skips the edit hooks.** In a live run the agent wrote a rule-breaking table with a `cat > file <<EOF` and no hook fired. `commonality check` caught it in CI. Without CI, nothing would have.
-- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (`apply_patch`, an edit whose old text cannot be matched) are checked only after.
-- **Checks are regex heuristics.** `llm.persist-results` only looks for some persistence call in the file. The Temporal rule covers Python workflow classes only, not other SDKs or helper modules. Tighten a rule, or add an AST check, where a false negative hurts.
-- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not.
+- **A shell command is checked after it runs, not before.** This is a deliberate choice for now. The `Bash` hook compares what git sees as changed before and after the command, so a heredoc that writes a rule-breaking file is caught (live run: the agent was told which rule fired and left the file for you). Checking after lets the agent and the harness see their own result, and shows whether and when they catch it. The file is already written by then. A pre-run check on command strings (a small configurable list) is planned: [#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15). The check needs a git repository, cannot see git-ignored files or writes outside the repo, and adds two process starts to each shell command. CI still backs it up.
+- **Database and other external side effects of shell commands are invisible to it.** The post-run check diffs repo files. `psql -c "CREATE TABLE dim_x ..."`, a migration run or a cloud CLI call changes nothing in the repo, so no rule sees it. See [#16](https://github.com/Mehul-Gupta-SMH/Commonality/issues/16).
+- **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, an edit whose old text cannot be matched) are checked only after.
+- **Checks are heuristics.** The LLM-loop, Airflow and Temporal rules read the Python syntax tree (a call in a loop, a clock read at import, a call in a `@workflow.defn` class), but only by name: they do not follow a call into a helper, and they do not cover other SDKs or languages. The other rules, and these three on a file that does not parse, are regexes. `llm.persist-results` still only looks for some persistence call in the file: it has no way to tell whether that call handles the LLM result. Tighten a rule where a false negative hurts.
+- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not. In one pilot run an agent did exactly this, following the SCD2 refusal text that mentions disabling the rule ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)).
+- **The hooks fail closed, with no documented way out.** If `commonality` is not on the PATH or the overlay is broken, edits and shell calls are blocked, including the one that would fix it. One real session was locked out this way ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)).
+- **Rule coverage has gaps.** `data.scd2-dimensions` matches `CREATE TABLE` only ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19)), and an unrelated edit to a file that already violates a rule is refused too ([#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)).
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
-- **Tested live with Claude Code only**, in short sessions with a small model. The Codex config below is written from the documented format and has not run against a live Codex session. Other agents get CI only.
-
-## Codex
-
-Codex hooks use the same exit-2-to-block contract. Add to your Codex config (the project `.codex/` layer must be trusted, and the hook reviewed in `/hooks`):
-
-```toml
-[[hooks.PreToolUse]]
-matcher = "apply_patch|Edit|Write"
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = "commonality hook"
-
-[[hooks.PostToolUse]]
-matcher = "apply_patch|Edit|Write"
-[[hooks.PostToolUse.hooks]]
-type = "command"
-command = "commonality hook"
-```
-
-Codex has no skills folder, so skills are not installed for it.
+- **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
 
 ## FAQ
 
@@ -226,7 +244,7 @@ No. `commonality.toml` is optional.
 Yes, with a written reason, in `commonality.toml`. That is a diff someone reviews.
 
 **Why regex?**
-So the engine is small enough to read in an afternoon, and a rule is a file a data engineer can write. Where regex lies to you, that rule should become an AST check.
+So the engine is small enough to read in an afternoon, and a rule is a file a data engineer can write. Where regex lies to you, a Python rule can use an AST matcher (see above).
 
 **Is it the first of its kind?**
 No. Projects such as [chock](https://github.com/open-coder-ai/chock) already compile one policy to hooks and CI across agents. Commonality's aim is the content: data-engineering and LLM-infrastructure rules, with work items and skills that follow the ticket.

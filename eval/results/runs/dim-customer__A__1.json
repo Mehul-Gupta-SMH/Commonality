@@ -1,0 +1,38 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 1,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00381185,
+ "wall_s": 11.7,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I did not run it against a database: the sandbox blocked my check for a local `psql`, and the repo has no existing warehouse SQL to match conventions against.\n\nThe table is a Type 1 dimension, meaning it holds current state only and overwrites changed values:\n\n- **`customer_key`**: an identity surrogate key, which fact tables should reference.\n- **`customer_id`**: the natural key from `stg_customers`, enforced `UNIQUE` and `NOT NULL`.\n- **`name`, `email`, `country`, `plan`**: copied from staging, all nullable.\n- **`dw_created_at`, `dw_updated_at`**: load timestamps, both defaulting to `now()`.\n\nChoices to confirm:\n- **Type 1, not history tracking.** If you need to know a customer's plan or country as of a past date, this should become SCD Type 2 with `valid_from`, `valid_to` and `is_current` columns.\n- **`customer_id` is `TEXT`.** I didn't know the staging type. Change it to `BIGINT` or `INTEGER` if staging uses a numeric ID.\n- **`email` is not unique.** I left it unconstrained because I don't know whether the source guarantees one email per customer.\n\nNothing is committed. Say if you want a commit, or a load script to populate the table from staging.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension (Type 1: current state only, overwritten on change).\n-- Source: stg_customers(customer_id, name, email, country, plan)\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key\n    customer_id    TEXT        NOT NULL,                             -- natural key from source\n    name           TEXT,\n    email          TEXT,\n    country        TEXT,\n    plan           TEXT,\n    dw_created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),\n    dw_updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_uq UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  dim_customer             IS 'Customer dimension; one row per customer (SCD Type 1).';\nCOMMENT ON COLUMN dim_customer.customer_key IS 'Warehouse surrogate key; use in fact tables.';\nCOMMENT ON COLUMN dim_customer.customer_id  IS 'Natural key from stg_customers.customer_id.';\nCOMMENT ON COLUMN dim_customer.dw_created_at IS 'When the row was first loaded into the warehouse.';\nCOMMENT ON COLUMN dim_customer.dw_updated_at IS 'When the row was last changed by a load.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

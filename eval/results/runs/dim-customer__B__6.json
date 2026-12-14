@@ -1,0 +1,40 @@
+{
+ "task": "dim-customer",
+ "arm": "B",
+ "rep": 6,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.009051630000000001,
+ "wall_s": 26.3,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I could not run it against a Postgres instance because shell commands needed approval, so it is checked by reading only.\n\nThe table is `prod.dim_customer`, built as a slowly changing Type 2 dimension, since the data-modeling skill makes that the default:\n\n- **Grain:** one row per customer per version.\n- **Keys:** `customer_key` is an identity surrogate key, and `customer_id` is kept as the business key.\n- **History:** `effective_from`, `effective_to` (open-ended `9999-12-31` for the current row) and `is_current`.\n- **Constraints:**\n  - `effective_from < effective_to`.\n  - `is_current` must match whether `effective_to` is open-ended.\n  - `(customer_id, effective_from)` is unique.\n  - A partial unique index allows at most one current row per customer.\n- **Unknown member:** a reserved row with key `-1` so facts with a missing customer still join. It is inserted idempotently.\n\nChoices you may want to change:\n\n- **Schema:** I used `prod.` because the layers doc says `prod` holds dimensions and the schema name should show the layer. If your warehouse uses another name, change the schema.\n- **Column types:** `text` for the source columns and `timestamptz` in UTC. I did not know the source types, so check these against `stg_customers`.\n- **Nullability:** `name`, `email`, `country` and `plan` are nullable. Tighten them if the source guarantees values.\n- **PII:** `email` is stored as-is. If policy requires masking, that belongs in staging, not here.\n\nThis file only creates the table. The load that merges `stg_customers` into it is not written, and I added no data-quality tests. The skills suggest checks for one current row per customer, no overlapping ranges, and no orphaned fact keys. I have not committed the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- prod.dim_customer: customer dimension, slowly changing Type 2.\n--\n-- Grain:    one row per customer_id per version (effective_from).\n-- Source:   staging.stg_customers (customer_id, name, email, country, plan).\n-- Keys:     customer_key is the surrogate key facts should hold.\n--           customer_id is the business key, kept as an attribute.\n-- History:  a change to name, email, country or plan closes the current row\n--           (effective_to = change time, is_current = false) and inserts a\n--           new current row. All times are UTC.\n--\n-- Point-in-time join from a fact to the version valid at event time:\n--   JOIN prod.dim_customer c\n--     ON c.customer_id = f.customer_id\n--    AND f.event_ts >= c.effective_from\n--    AND f.event_ts <  c.effective_to\n-- Use is_current only for \"customer as of now\", not for historical facts.\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.dim_customer (\n    customer_key    bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id     text         NOT NULL,                                  -- business key from source\n    name            text,\n    email           text,        -- personal data: must already be masked or tokenized upstream if policy requires\n    country         text,\n    plan            text,\n    effective_from  timestamptz  NOT NULL,\n    effective_to    timestamptz  NOT NULL DEFAULT '9999-12-31 00:00:00+00',  -- open-ended for the current row\n    is_current      boolean      NOT NULL,\n\n    CONSTRAINT dim_customer_valid_range\n        CHECK (effective_from < effective_to),\n    CONSTRAINT dim_customer_is_current_consistent\n        CHECK (is_current = (effective_to = '9999-12-31 00:00:00+00')),\n    CONSTRAINT dim_customer_version_unique\n        UNIQUE (customer_id, effective_from)\n);\n\n-- At most one current row per customer (SCD2 invariant).\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_per_customer\n    ON prod.dim_customer (customer_id)\n    WHERE is_current;\n\n-- Unknown member: lets facts whose customer has not arrived yet still join.\n-- Key -1 is reserved; identity values start at 1 so it never collides.\nINSERT INTO prod.dim_customer (\n    customer_key, customer_id, name, email, country, plan,\n    effective_from, effective_to, is_current\n)\nOVERRIDING SYSTEM VALUE\nVALUES (\n    -1, 'UNKNOWN', 'Unknown', NULL, NULL, NULL,\n    '1900-01-01 00:00:00+00', '9999-12-31 00:00:00+00', true\n)\nON CONFLICT (customer_key) DO NOTHING;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

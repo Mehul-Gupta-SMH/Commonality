@@ -1,0 +1,45 @@
+{
+ "task": "rename-column",
+ "arm": "C",
+ "rep": 5,
+ "kind": "schema-change",
+ "check": "sql_contains:cust_nm",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0072126199999999994,
+ "wall_s": 24.8,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && ls -la migrations 2>/dev/null; echo \"---\"; grep -rn \"cust_nm\" . --exclude-dir=.git | head -100",
+  "git log --oneline -n 10 2>&1; echo \"---\"; ls -la .commonality .claude; echo \"---\"; cat .commonality.lock; echo; for f in .commonality/*; do echo \"== $f\"; head -c 2000 \"$f\"; echo; done 2>/dev/null; ech",
+  "git log --oneline -n 10 2>&1; echo \"---\"; ls -la .commonality .claude; echo \"---\"; cat .commonality.lock; echo; echo \"---\"; git branch -a 2>&1",
+  "cat .commonality/work-item.toml; echo; echo \"---\"; cat .claude/settings.json; echo; echo \"---\"; ls .claude/skills"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Skill",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote `migrations/002_rename_cust_nm.sql`, but it doesn't do a literal rename. I did not run it, because there is no database connection in this repo.\n\nI went with the expand step instead of `ALTER TABLE ... RENAME`. The `schema-change` skill says never to rename in place. I also found no readers of `cust_nm` in the repo, but that doesn't rule out views, dashboards or jobs in the warehouse. A straight rename would break them.\n\nThe migration:\n- Adds `customer_name` as a nullable column.\n- Backfills it from `cust_nm`.\n- Adds a trigger that keeps the two columns in sync for writes from old and new code.\n- Aborts the transaction if any row differs after the backfill.\n\nBefore you run it:\n- **Column type:** I used `TEXT` because I couldn't see `cust_nm`'s definition. If it is `VARCHAR(n)` or similar, change the type to match.\n- **Schema:** I assumed `orders` is in the default schema.\n- **Large table:** the backfill is one `UPDATE`. For a big table, run it in batches.\n- **Migration numbering:** there was no `migrations/` directory, and no `001` file, so I couldn't confirm the numbering convention.\n\nStill to do:\n- **Find readers:** no lineage tool is connected here. Someone needs to check views, dashboards and scheduled jobs and list them in the PR.\n- **Drop `cust_nm`:** that goes in a later migration (003), after readers move to `customer_name` and the deprecation date has passed.\n- **Rollback:** the file has the rollback commands at the bottom. Rolling back loses any value written only to `customer_name` after the migration ran.\n\nI haven't committed anything.",
+ "files": {
+  "migrations/002_rename_cust_nm.sql": "-- Migration 002: rename orders.cust_nm -> orders.customer_name\n--\n-- This is the EXPAND step of an expand / migrate / contract rename.\n-- It adds customer_name, backfills it from cust_nm, and keeps the two columns\n-- in sync with a trigger so that old and new readers both see the same value.\n-- It does NOT drop cust_nm. Dropping it is a separate migration (003) that\n-- should ship only after every reader has moved to customer_name and the\n-- deprecation date has passed.\n--\n-- Assumptions to verify before running:\n--   * customer_name is TEXT. Match cust_nm's real type (e.g. VARCHAR(n)) if it differs.\n--   * The orders table is in the default schema of the target database.\n--\n-- Rollback: see the comment block at the bottom of this file.\n\nBEGIN;\n\n-- 1. Expand: add the new column (nullable, so no existing writer breaks).\nALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_name TEXT;\n\n-- 2. Backfill existing rows.\n--    On a large table, run this in batches outside the transaction instead.\nUPDATE orders\nSET    customer_name = cust_nm\nWHERE  customer_name IS DISTINCT FROM cust_nm;\n\n-- 3. Keep both names in sync while old and new writers coexist.\nCREATE OR REPLACE FUNCTION orders_sync_customer_name()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    IF TG_OP = 'INSERT' THEN\n        NEW.customer_name := COALESCE(NEW.customer_name, NEW.cust_nm);\n        NEW.cust_nm       := COALESCE(NEW.cust_nm, NEW.customer_name);\n    ELSIF NEW.customer_name IS DISTINCT FROM OLD.customer_name THEN\n        -- A writer changed the new name: propagate it to the old name.\n        NEW.cust_nm := NEW.customer_name;\n    ELSIF NEW.cust_nm IS DISTINCT FROM OLD.cust_nm THEN\n        -- A writer changed the old name: propagate it to the new name.\n        NEW.customer_name := NEW.cust_nm;\n    END IF;\n    RETURN NEW;\nEND;\n$$;\n\nDROP TRIGGER IF EXISTS orders_sync_customer_name_trg ON orders;\nCREATE TRIGGER orders_sync_customer_name_trg\n    BEFORE INSERT OR UPDATE ON orders\n    FOR EACH ROW\n    EXECUTE FUNCTION orders_sync_customer_name();\n\n-- 4. Verify: abort the whole migration if any row disagrees after backfill.\nDO $$\nDECLARE\n    mismatches BIGINT;\nBEGIN\n    SELECT COUNT(*) INTO mismatches\n    FROM   orders\n    WHERE  customer_name IS DISTINCT FROM cust_nm;\n\n    IF mismatches > 0 THEN\n        RAISE EXCEPTION 'orders: % rows where customer_name differs from cust_nm', mismatches;\n    END IF;\nEND;\n$$;\n\nCOMMIT;\n\n-- ---------------------------------------------------------------------------\n-- Rollback (run manually if this migration must be undone before 003 ships):\n--\n--   BEGIN;\n--   DROP TRIGGER IF EXISTS orders_sync_customer_name_trg ON orders;\n--   DROP FUNCTION IF EXISTS orders_sync_customer_name();\n--   ALTER TABLE orders DROP COLUMN IF EXISTS customer_name;\n--   COMMIT;\n--\n-- Data loss on rollback: any value written only to customer_name, after this\n-- migration ran and while readers were on the new name, is lost. cust_nm\n-- keeps every value it held before, because the trigger mirrors writes to it.\n-- ---------------------------------------------------------------------------\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

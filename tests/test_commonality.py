@@ -60,6 +60,78 @@ class RuleTests(unittest.TestCase):
                          violations("a.py", "for x in y:\n    pass\nclient.messages.create(m=1)\n"))
 
 
+LLM = "client.chat.completions.create(model='m', messages=t)"
+LOOP_ID = "llm.batch-not-loop"
+CLOCK_ID = "orchestration.airflow-no-toplevel-now"
+WF_ID = "orchestration.temporal-deterministic"
+AIRFLOW = "from airflow import DAG\nfrom datetime import datetime\n"
+
+
+class AstRuleTests(unittest.TestCase):
+    def loop(self, src):
+        return LOOP_ID in violations("a.py", src)
+
+    def test_call_in_loop_shapes(self):
+        self.assertTrue(self.loop(f"for a in x:\n    for b in a:\n        {LLM}\n"))  # nested loop
+        self.assertTrue(self.loop(f"async def f():\n    async for a in x:\n        await {LLM}\n"))
+        self.assertTrue(self.loop(f"while more():\n    {LLM}\n"))
+        self.assertTrue(self.loop(f"rs = [{LLM} for t in texts]\n"))  # comprehension
+        self.assertTrue(self.loop(f"for t in x:\n    OpenAI().chat.completions.create(m=t)\n"))
+        self.assertFalse(self.loop(f"for a in x:\n    pass\n{LLM}\n"))  # after the loop
+        self.assertFalse(self.loop(f"for a in x:\n    pass\nelse:\n    {LLM}\n"))  # else runs once
+        self.assertFalse(self.loop(f"rs = [t for t in {LLM}]\n"))  # first iterable runs once
+        self.assertFalse(self.loop(f"for a in x:\n    def f():\n        {LLM}\n"))  # defined, not called, per iteration
+
+    def test_call_in_loop_limits(self):
+        self.assertFalse(self.loop(f"def one():\n    {LLM}\nfor a in x:\n    one()\n"))  # hidden behind a helper
+        self.assertFalse(self.loop(f"list(map(lambda t: {LLM}, x))\n"))  # hidden loop
+
+    def test_unparsable_file_falls_back_to_regex(self):
+        self.assertTrue(self.loop(f"for t in x:\n    {LLM}\n  oops(\n"))
+        self.assertFalse(self.loop(f"{LLM}\n  oops(\n"))
+
+    def test_airflow_one_line_function_is_not_parse_time(self):
+        self.assertEqual(violations("dag.py", AIRFLOW + "def f(): return datetime.now()\n"), set())
+        self.assertEqual(violations("dag.py", AIRFLOW + "def f(x=datetime.now()):\n    pass\n"), {CLOCK_ID})
+        self.assertEqual(violations("dag.py", AIRFLOW + "class C:\n    t = datetime.now()\n"), {CLOCK_ID})
+
+    def test_airflow_aliases_and_helper_limit(self):
+        alias = "from airflow import DAG\nfrom datetime import datetime as dt\nrun_day = dt.now()\n"
+        self.assertEqual(violations("dag.py", alias), {CLOCK_ID})
+        mod = "from airflow import DAG\nimport datetime as d\nrun_day = d.datetime.utcnow()\n"
+        self.assertEqual(violations("dag.py", mod), {CLOCK_ID})
+        inner = AIRFLOW + "def make():\n    return DAG('x', start_date=datetime.now())\n"
+        self.assertEqual(violations("dag.py", inner), {CLOCK_ID})  # start_date= is flagged anywhere
+        helper = AIRFLOW + "def start():\n    return datetime.now()\nwith DAG('x', start_date=start()):\n    pass\n"
+        self.assertEqual(violations("dag.py", helper), set())  # known limit
+
+    def test_temporal_nested_helper_and_alias(self):
+        nested = ("from temporalio import workflow\nfrom datetime import datetime as dt\n\n@workflow.defn\n"
+                  "class W:\n    @workflow.run\n    async def run(self):\n"
+                  "        def helper():\n            return dt.now()\n        return helper()\n")
+        self.assertEqual(violations("wf.py", nested), {WF_ID})
+        qualified = nested.replace("@workflow.defn", "@workflow.defn(name='w')").replace(
+            "from temporalio import workflow", "import temporalio.workflow as workflow")
+        self.assertEqual(violations("wf.py", qualified), {WF_ID})
+        outside = nested.replace("@workflow.defn\n", "")
+        self.assertEqual(violations("wf.py", outside), set())  # not a workflow class
+        module_helper = ("from temporalio import workflow\nfrom datetime import datetime\n\n"
+                         "def stamp():\n    return datetime.now()\n\n@workflow.defn\nclass W:\n"
+                         "    @workflow.run\n    async def run(self):\n        return stamp()\n")
+        self.assertEqual(violations("wf.py", module_helper), set())  # known limit
+
+    def test_team_rule_in_regex_form_and_bad_matcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "commonality.toml").write_text('rules_dir = "r"\n')
+            Path(d, "r").mkdir()
+            rule = Path(d, "r", "x.toml")
+            rule.write_text('id = "t.x"\nmessage = "m"\napplies_to = ["*.py"]\nforbid = ["eval\\\\("]\n')
+            self.assertEqual(violations("a.py", "eval(x)\n", d), {"t.x"})
+            rule.write_text('id = "t.x"\nmessage = "m"\napplies_to = ["*.py"]\npython = "nope"\ncalls = ["a"]\n')
+            with self.assertRaises(ValueError):
+                core.load_rules(d)
+
+
 ALWAYS = {"ticket-to-work-item", "handoff-note", "update-ticket"}
 
 
@@ -73,6 +145,16 @@ class OrchestrationRuleTests(unittest.TestCase):
     def test_temporal_nondeterminism_only_inside_the_workflow_class(self):
         self.assertEqual(violations("wf.py", TEMPORAL_BAD), {"orchestration.temporal-deterministic"})
         self.assertEqual(violations("wf.py", TEMPORAL_OK), set())  # activity may call the network
+
+    def test_temporal_sdk_helpers_are_not_flagged(self):
+        sdk = ("from temporalio import workflow\nimport asyncio\n\n@workflow.defn\nclass Load:\n"
+               "    @workflow.run\n    async def run(self) -> str:\n"
+               "        n = workflow.random().randint(1, 9)\n        i = workflow.uuid4()\n"
+               "        await asyncio.sleep(5)\n        return f\"{workflow.now()}{n}{i}\"\n")
+        self.assertEqual(violations("wf.py", sdk), set())
+        bad = sdk.replace("workflow.random()", "random")
+        self.assertEqual(violations("wf.py", bad.replace("import asyncio", "import asyncio, random")),
+                         {"orchestration.temporal-deterministic"})
 
 
 class PackagedSkillsTests(unittest.TestCase):
@@ -318,6 +400,71 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)  # reinstalls the packaged copy
         self.assertIsNone(core.lock_problem(self.root))
 
+    def bash(self, event):
+        return self.hook({"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": "x"}})
+
+    def shell_repo(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def test_shell_command_that_writes_a_rule_breaking_file_is_caught_after(self):
+        self.shell_repo()
+        (self.root / "old.sql").write_text(BAD_DIM)  # already violating before the command
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # a command that changed nothing is not blamed
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)  # what `cat > new.sql <<EOF` would do
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("new.sql", msg)
+        self.assertIn("data.scd2-dimensions", msg)
+        self.assertIn("already written", msg)
+        self.assertNotIn("old.sql", msg)
+
+    def test_shell_command_is_checked_against_the_work_item_scope(self):
+        self.shell_repo()
+        self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "warehouse").mkdir()
+        (self.root / "warehouse" / "ok.sql").write_text(SAFE_BACKFILL)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # inside scope; skills and work item are exempt
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "app.py").write_text("print(1)")
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("app.py is outside the scope", msg)
+
+    def test_shell_command_that_commits_its_change_is_still_seen(self):
+        self.shell_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "sneaky")  # the file is clean in git status afterwards
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("new.sql", msg)
+
+    def test_shell_hook_never_blocks_before_and_needs_a_git_repo(self):
+        self.assertEqual(self.bash("PreToolUse")[0], 0)  # no lock, no git: still allowed (init must run)
+        self.assertEqual(self.bash("PostToolUse")[0], 0)
+        self.shell_repo()
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # no snapshot from a Pre: nothing to compare
+
+    def test_init_matcher_includes_bash_and_upgrades_older_installs(self):
+        f = self.root / ".claude" / "settings.json"
+        f.parent.mkdir()
+        old = {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "commonality hook"}]}
+        f.write_text(json.dumps({"hooks": {"PreToolUse": [old], "PostToolUse": [old]}}))
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        for event, entries in json.loads(f.read_text())["hooks"].items():
+            self.assertEqual([e["matcher"] for e in entries], [cli.MATCHER])
+        self.assertIn("Bash", cli.MATCHER)
+
     def git(self, *a):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root,
                        check=True, capture_output=True)
@@ -377,6 +524,107 @@ class ProjectTests(unittest.TestCase):
                 redirect_stderr(err), redirect_stdout(io.StringIO()):
             return cli.cmd_hook(), err.getvalue()
 
+    # --- the hook finds the repo root from a subdirectory
+
+    def sub_repo(self, scope=None):
+        """An initialised git repo with a work item (kind dimension) and a subdirectory the agent cd-ed into."""
+        self.git("init", "-q", "-b", "main")
+        self.item('id = "DE-1"\nkind = "dimension"\n' + (f"scope = {json.dumps(scope)}\n" if scope else ""))
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        sub = self.root / "warehouse" / "models"
+        sub.mkdir(parents=True)
+        return sub
+
+    def write(self, cwd, file_path, content, event="PreToolUse"):
+        return self.hook({"cwd": str(cwd), "hook_event_name": event, "tool_name": "Write",
+                          "tool_input": {"file_path": str(file_path), "content": content}})
+
+    def test_write_from_a_subdirectory_uses_the_repo_lock_with_relative_and_absolute_paths(self):
+        sub = self.sub_repo()
+        for target in ("dim_customer.sql", sub / "dim_customer.sql", "../models/dim_customer.sql"):
+            self.assertEqual(self.write(sub, target, GOOD_DIM)[0], 0, target)
+
+    def test_write_from_a_subdirectory_is_refused_when_it_breaks_a_block_rule(self):
+        sub = self.sub_repo()
+        for target in ("dim_customer.sql", sub / "dim_customer.sql"):
+            code, msg = self.write(sub, target, BAD_DIM)
+            self.assertEqual(code, 2, target)
+            self.assertIn("data.scd2-dimensions", msg)
+            self.assertNotIn("commonality init", msg)  # the lock exists; it was just not in cwd
+            self.assertIn("warehouse/models/dim_customer.sql", msg)  # reported relative to the root
+
+    def test_scope_is_enforced_from_a_subdirectory(self):
+        sub = self.sub_repo(scope=["warehouse/models/*"])
+        self.assertEqual(self.write(sub, "dim_customer.sql", GOOD_DIM)[0], 0)  # warehouse/models/dim_customer.sql
+        code, msg = self.write(sub, "../out.sql", GOOD_DIM)  # warehouse/out.sql
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/out.sql is outside the scope", msg)
+        code, msg = self.write(sub, self.root / "top.sql", GOOD_DIM)
+        self.assertEqual(code, 2)
+        self.assertIn("top.sql is outside the scope", msg)
+
+    def test_edit_and_post_edit_from_a_subdirectory(self):
+        sub = self.sub_repo()
+        (sub / "dim_customer.sql").write_text(GOOD_DIM)
+        edit = {"cwd": str(sub), "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": "dim_customer.sql", "old_string": ", is_current BOOL", "new_string": ""}}
+        code, msg = self.hook(edit)  # the file is read relative to cwd, so the edit is judged on its real text
+        self.assertEqual(code, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+        (sub / "dim_customer.sql").write_text(BAD_DIM)  # as if it had been written
+        code, msg = self.hook({**edit, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/models/dim_customer.sql", msg)
+
+    def test_a_file_outside_the_repo_is_out_of_scope_not_a_crash(self):
+        sub = self.sub_repo(scope=["warehouse/*"])
+        code, msg = self.write(sub, "/etc/elsewhere.sql", GOOD_DIM)
+        self.assertEqual(code, 2)
+        self.assertIn("outside the scope", msg)
+
+    def test_cwd_outside_any_repo_reports_the_rules_are_not_installed(self):
+        with tempfile.TemporaryDirectory() as other:
+            code, msg = self.write(other, "a.sql", GOOD_DIM)
+            self.assertEqual(code, 2)
+            self.assertIn("Edits are blocked until the rules are installed", msg)
+            self.assertIn(".commonality.lock missing", msg)
+            self.assertEqual(self.hook({"cwd": other, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                        "tool_input": {"command": "x"}})[0], 0)  # not a repo: shell hook is a no-op
+
+    def test_root_search_prefers_the_lock_then_the_overlay_then_git(self):
+        (self.root / "a" / "b").mkdir(parents=True)
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), (self.root / "a" / "b").resolve())  # no marker
+        (self.root / "a" / ".git").mkdir()
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), (self.root / "a").resolve())
+        (self.root / "commonality.toml").write_text("")
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), self.root.resolve())  # overlay beats a nearer .git
+        (self.root / core.LOCK).write_text("x")
+        (self.root / "a" / "commonality.toml").write_text("")
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), self.root.resolve())  # the lock beats a nearer overlay
+
+    def test_shell_hook_from_a_subdirectory_checks_files_against_the_repo_root(self):
+        self.shell_repo()
+        self.item('id = "DE-1"\nkind = "dimension"\nscope = ["warehouse/*"]\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "item")
+        sub = self.root / "warehouse"
+        sub.mkdir()
+        pre = {"cwd": str(sub), "tool_name": "Bash", "tool_input": {"command": "x"}}
+        self.assertEqual(self.hook({**pre, "hook_event_name": "PreToolUse"})[0], 0)
+        (sub / "dim_customer.sql").write_text(BAD_DIM)
+        code, msg = self.hook({**pre, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/dim_customer.sql: [block] data.scd2-dimensions", msg)
+        # out of scope, from the subdirectory: reported by its path from the root
+        self.assertEqual(self.hook({**pre, "hook_event_name": "PreToolUse"})[0], 0)
+        (self.root / "app.py").write_text("print(1)")
+        code, msg = self.hook({**pre, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("app.py is outside the scope", msg)
+
     def test_gate_blocks_edits_until_init_but_not_other_tools(self):
         edit = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a.py"}}
         code, msg = self.hook(edit)
@@ -387,19 +635,112 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)
         self.assertEqual(self.hook(edit)[0], 0)
 
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.run_in(cli.main, list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def kind_file(self, kind, name="w.toml"):
+        f = self.root / name
+        f.write_text(f'id = "T-1"\nkind = "{kind}"\n')
+        return str(f)
+
+    # --- one-line errors (#7)
+
+    def test_broken_overlay_is_one_line_not_a_traceback(self):
+        for bad, word in (("rules_dir = \n", "commonality:"), ('[[disable]]\nid = "data.scd2-dimensions"\n', "needs a reason")):
+            (self.root / "commonality.toml").write_text(bad)
+            code, out, err = self.run_cli("init")
+            self.assertEqual(code, 1)
+            self.assertIn(word, err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertNotIn("Traceback", err)
+
+    def test_debug_flag_keeps_the_traceback(self):
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        with self.assertRaises(ValueError), redirect_stdout(io.StringIO()):
+            self.run_in(cli.main, ["init", "--debug"])
+
+    def test_missing_files_are_one_line_too(self):
+        code, _, err = self.run_cli("work", str(self.root / "nope.toml"))
+        self.assertEqual(code, 1)
+        self.assertIn("commonality:", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        code, _, err = self.run_cli("check")  # not a git repository
+        self.assertEqual(code, 1)
+        self.assertIn("commonality:", err)
+
+    def test_hook_blocks_instead_of_failing_open_on_a_broken_overlay(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a.py"}}
+        code, msg = self.hook(edit)
+        self.assertEqual(code, 2)  # a traceback would exit 1, which does not block
+        self.assertIn("edits are blocked", msg)
+        self.assertEqual(self.hook({**edit, "tool_name": "Bash"})[0], 0)  # init must stay runnable
+
+    # --- unknown kinds (#6)
+
+    def test_unknown_kind_warns_on_work_and_check(self):
+        code, _, err = self.run_cli("work", self.kind_file("backfil"))
+        self.assertEqual(code, 0)  # warning only: the item is still activated
+        self.assertIn("matches no rule or skill", err)
+        self.assertIn("did you mean 'backfill'", err)
+        self.assertTrue((self.root / core.WORK_ITEM).exists())
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        code, out, _ = self.run_cli("check")
+        self.assertIn("warning: work item kind 'backfil'", out)
+        self.assertEqual(code, 1 if core.lock_problem(self.root) else 0)  # only the missing lock fails it
+
+    def test_known_and_declared_kinds_are_quiet(self):
+        self.assertEqual(self.run_cli("work", self.kind_file("backfill"))[2], "")
+        self.assertIn("matches no rule", self.run_cli("work", self.kind_file("ml-training"))[2])
+        (self.root / "commonality.toml").write_text('kinds = ["ml-training"]\n')
+        self.assertEqual(self.run_cli("work", self.kind_file("ml-training"))[2], "")
+
+    def test_strict_kinds_makes_it_an_error(self):
+        (self.root / "commonality.toml").write_text("strict_kinds = true\n")
+        code, _, err = self.run_cli("work", self.kind_file("backfil"))
+        self.assertEqual(code, 1)
+        self.assertIn("error:", err)
+        self.assertFalse((self.root / core.WORK_ITEM).exists())  # not activated
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        (self.root / ".commonality").mkdir()
+        (self.root / core.WORK_ITEM).write_text('id = "T-1"\nkind = "backfil"\n')
+        self.assertEqual(self.run_cli("init")[0], 0)
+        self.assertEqual(self.run_cli("check")[0], 1)
+
+    # --- [[disable_skill]] (#6)
+
+    def test_disable_skill_needs_a_reason_and_a_real_skill(self):
+        (self.root / "commonality.toml").write_text('[[disable_skill]]\nid = "sql-review"\n')
+        with self.assertRaises(ValueError):
+            core.skill_sources(self.root)
+        (self.root / "commonality.toml").write_text('[[disable_skill]]\nid = "nope"\nreason = "x"\n')
+        with self.assertRaises(ValueError):
+            core.skill_sources(self.root)
+
+    def test_disabled_skill_is_not_installed_and_is_removed_if_it_was(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_work, [self.kind_file("model")])
+        self.assertTrue((self.root / core.SKILLS_DIR / "sql-review").exists())
+        (self.root / "commonality.toml").write_text(
+            '[[disable_skill]]\nid = "sql-review"\nreason = "we use sqlfluff in CI instead"\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.assertFalse((self.root / core.SKILLS_DIR / "sql-review").exists())
+        self.assertNotIn("sql-review", core.wanted_skills(self.root, "model"))
+        self.assertIn("data-modeling", core.wanted_skills(self.root, "model"))
+        self.assertIsNone(core.lock_problem(self.root))  # the lock covers the overlay, so it was refreshed
+
     def test_post_edit_blocks_on_block_severity(self):
         (self.root / "a.sql").write_text(BAD_DIM)
         code, msg = self.hook({"hook_event_name": "PostToolUse", "tool_name": "Write",
                                "tool_input": {"file_path": "a.sql"}})
         self.assertEqual(code, 2)
         self.assertIn("data.scd2-dimensions", msg)
-
-    def test_post_edit_parses_apply_patch(self):
-        (self.root / "a.sql").write_text(BAD_DIM)
-        patch = "*** Begin Patch\n*** Update File: a.sql\n@@\n*** End Patch"
-        code, _ = self.hook({"hook_event_name": "PostToolUse", "tool_name": "apply_patch",
-                             "tool_input": {"command": patch}})
-        self.assertEqual(code, 2)
 
     def test_check_command_exit_codes(self):
         (self.root / "a.sql").write_text(GOOD_DIM)

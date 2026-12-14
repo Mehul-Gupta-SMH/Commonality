@@ -1,0 +1,39 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 10,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.004008050000000001,
+ "wall_s": 11.0,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I haven't run it against Postgres: the sandbox blocked my attempt to check for a `psql` client, and I didn't retry.\n\nThe table is `warehouse.dim_customer`:\n\n- **`customer_key`**: a `BIGINT` identity surrogate key and primary key, for fact tables to reference.\n- **`customer_id`**: the source natural key, `NOT NULL` and `UNIQUE`.\n- **`name`, `email`, `country`, `plan`**: `TEXT` columns, nullable since the source schema doesn't say otherwise.\n\nChoices I made that you may want to change:\n\n- **Schema name `warehouse`**: the repo was empty, so I found no existing convention. The `CREATE TABLE` will fail if that schema doesn't exist.\n- **SCD Type 1**: the staging table has no change timestamp, so the table overwrites attributes on reload and keeps no history. Adding Type 2 would need a validity timestamp in the source.\n- **`TEXT` for `customer_id`**: I didn't know the source type. Change it if the source uses an integer.\n- **Idempotent DDL**: `CREATE TABLE IF NOT EXISTS` and a named unique constraint. The file doesn't include the load step from staging.\n\nThe repo has no commits yet, and I haven't committed anything.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension for the Postgres warehouse.\n-- Source: stg_customers(customer_id, name, email, country, plan)\n--\n-- Design notes:\n--   * customer_key is a warehouse surrogate key; fact tables should reference it.\n--   * customer_id is the natural key from the source system and must be unique.\n--   * SCD Type 1: attributes are overwritten on reload. The staging table has no\n--     change timestamp, so history cannot be tracked yet.\n\nCREATE TABLE IF NOT EXISTS warehouse.dim_customer (\n    customer_key  BIGINT       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id   TEXT         NOT NULL,\n    name          TEXT,\n    email         TEXT,\n    country       TEXT,\n    plan          TEXT,\n    CONSTRAINT dim_customer_customer_id_key UNIQUE (customer_id)\n);\n\nCOMMENT ON TABLE  warehouse.dim_customer              IS 'Customer dimension (SCD Type 1), loaded from stg_customers.';\nCOMMENT ON COLUMN warehouse.dim_customer.customer_key IS 'Surrogate key.';\nCOMMENT ON COLUMN warehouse.dim_customer.customer_id  IS 'Natural key from the source system.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

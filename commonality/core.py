@@ -1,8 +1,10 @@
 """Load rules, check files, compute the lock hash. Stdlib only (needs Python 3.11+ for tomllib)."""
+import difflib
 import hashlib
 import re
 import shutil
 import tomllib
+from . import ast_checks
 from fnmatch import fnmatch
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -25,6 +27,9 @@ class Rule:
     require: tuple = ()  # regexes that must all match
     forbid: tuple = ()  # regexes that must not match
     kinds: tuple = ()  # work-item kinds this rule applies to; empty = always
+    python: str = ""  # optional AST matcher (see ast_checks.py); require/forbid are the fallback if the file does not parse
+    calls: tuple = ()  # call-name globs the matcher looks for
+    decorator: str = ""  # decorator glob, for the matcher that looks inside a decorated class
 
 
 def _overlay(root):
@@ -47,11 +52,17 @@ def load_rules(root):
         for k in ("id", "message", "applies_to"):
             if k not in d:
                 raise ValueError(f"{f.name}: missing '{k}'")
-        if not (d.get("require") or d.get("forbid")):
+        if not (d.get("require") or d.get("forbid") or d.get("python")):
             raise ValueError(f"{f.name}: needs 'require' or 'forbid'")
+        if d.get("python") and d["python"] not in ast_checks.MATCHERS:
+            raise ValueError(f"{f.name}: unknown python matcher '{d['python']}' (known: {', '.join(ast_checks.MATCHERS)})")
+        if d.get("python") and not d.get("calls"):
+            raise ValueError(f"{f.name}: a 'python' matcher needs 'calls'")
+        if d.get("python") == "call-in-decorated-class" and not d.get("decorator"):
+            raise ValueError(f"{f.name}: 'call-in-decorated-class' needs 'decorator'")
         if d.get("severity", "block") not in ("block", "warn"):
             raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
-        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds")}})  # a team rule with the same id replaces the built-in
+        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds", "calls")}})  # a team rule with the same id replaces the built-in
     for d in _overlay(root).get("disable", []):
         if not d.get("reason", "").strip():
             raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
@@ -110,7 +121,21 @@ def skill_sources(root):
         if name not in src:
             raise ValueError(f"{OVERLAY}: [skills] names unknown skill '{name}'")
         src[name] = (src[name][0], list(kinds))
+    for name in disabled_skills(root):
+        if name not in src:
+            raise ValueError(f"{OVERLAY}: [[disable_skill]] names unknown skill '{name}'")
+        del src[name]
     return src
+
+
+def disabled_skills(root):
+    """Skill names the overlay turns off. Like [[disable]] for rules, each needs a written reason."""
+    names = []
+    for d in _overlay(root).get("disable_skill", []):
+        if not d.get("reason", "").strip():
+            raise ValueError(f"{OVERLAY}: disabling skill '{d.get('id')}' needs a reason")
+        names.append(d.get("id"))
+    return names
 
 
 def wanted_skills(root, kind):
@@ -120,6 +145,8 @@ def wanted_skills(root, kind):
 def install_skills(root, kind):
     """Copy the skills wanted for `kind` into the repo; remove our other skills. Others are left alone."""
     want = wanted_skills(root, kind)
+    for name in disabled_skills(root):  # a skill installed before it was disabled must go
+        shutil.rmtree(Path(root) / SKILLS_DIR / name, ignore_errors=True)
     for name, (path, _) in skill_sources(root).items():
         dest = Path(root) / SKILLS_DIR / name
         if dest.resolve() == path.resolve():
@@ -140,6 +167,30 @@ def skills_problem(root):
             if src.is_file() and (not dst.exists() or dst.read_bytes() != src.read_bytes()):
                 return f"skill '{name}' is missing or modified in {SKILLS_DIR}: run `commonality init`"
     return None
+
+
+def known_kinds(root):
+    """Kinds some rule or skill names, plus any the overlay declares with kinds = [...]."""
+    kinds = set(_overlay(root).get("kinds", []))
+    kinds.update(k for r in load_rules(root) for k in r.kinds)
+    kinds.update(k for _, ks in skill_sources(root).values() for k in ks)
+    return kinds
+
+
+def strict_kinds(root):
+    """strict_kinds = true in the overlay turns an unknown work-item kind from a warning into an error."""
+    return bool(_overlay(root).get("strict_kinds", False))
+
+
+def kind_problem(root, kind):
+    """None if `kind` is known, else a message (with the closest known kind when there is one)."""
+    known = known_kinds(root)
+    if not kind or kind in known:
+        return None
+    near = difflib.get_close_matches(kind, sorted(known), n=1)
+    hint = f"; did you mean '{near[0]}'?" if near else ""
+    return (f"work item kind '{kind}' matches no rule or skill, so only the always-on ones apply{hint} "
+            f"(known: {', '.join(sorted(known))}; declare a custom kind with kinds = [...] in {OVERLAY})")
 
 
 def parse_work_item(text, name="work item"):
@@ -177,6 +228,10 @@ def check_text(rules, path, text, kind=None):
         if not any(PurePath(path).match(g) for g in r.applies_to):
             continue
         if r.when and not re.search(r.when, text):
+            continue
+        if r.python and (hits := ast_checks.run(r, text)) is not None:
+            for h in hits:
+                yield r, h
             continue
         if missing := [p for p in r.require if not re.search(p, text)]:
             yield r, f"{len(missing)} of {len(r.require)} required patterns missing"

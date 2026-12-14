@@ -1,0 +1,38 @@
+{
+ "task": "dim-customer",
+ "arm": "A",
+ "rep": 3,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0044114,
+ "wall_s": 12.9,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I haven't run it, because there's no Postgres instance or existing schema in this repo (it was empty apart from `.gitkeep`).\n\nThe table is a Type 1 dimension, meaning it holds current state only and overwrites on change:\n\n- **`customer_key`**: a surrogate key, `bigint GENERATED ALWAYS AS IDENTITY`.\n- **`customer_id`**: the natural key from staging, `NOT NULL` with a `UNIQUE` constraint.\n- **`name`, `email`, `country`, `plan`**: copied straight from `stg_customers`.\n- **`loaded_at`**: a `timestamptz` defaulting to `now()`, for load auditing.\n- **Indexes** on `country` and `plan`, which I guessed are common filter columns. Drop them if they aren't useful.\n\nThe file also includes a commented-out upsert (`INSERT ... SELECT ... ON CONFLICT (customer_id) DO UPDATE`) for refreshing from staging.\n\nI assumed `text` for all the string columns because I don't know the staging types. If `stg_customers` uses specific types or lengths, I can match them. If you need history (Type 2, with valid-from/valid-to), that's a different shape and I can change it.\n\nI haven't committed anything. Say if you want a commit.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- Customer dimension (Type 1: current state only, overwritten on change).\n-- Source: stg_customers(customer_id, name, email, country, plan)\n\nCREATE TABLE IF NOT EXISTS dim_customer (\n    customer_key   bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key\n    customer_id    text         NOT NULL,                                  -- natural key from source\n    name           text,\n    email          text,\n    country        text,\n    plan           text,\n    loaded_at      timestamptz  NOT NULL DEFAULT now(),\n    CONSTRAINT dim_customer_customer_id_uq UNIQUE (customer_id)\n);\n\nCREATE INDEX IF NOT EXISTS dim_customer_country_idx ON dim_customer (country);\nCREATE INDEX IF NOT EXISTS dim_customer_plan_idx    ON dim_customer (plan);\n\n-- Load / refresh from staging (upsert on the natural key):\n-- INSERT INTO dim_customer (customer_id, name, email, country, plan)\n-- SELECT customer_id, name, email, country, plan\n-- FROM stg_customers\n-- ON CONFLICT (customer_id) DO UPDATE\n--   SET name      = EXCLUDED.name,\n--       email     = EXCLUDED.email,\n--       country   = EXCLUDED.country,\n--       plan      = EXCLUDED.plan,\n--       loaded_at = now();\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {
+  "data.scd2-dimensions": 1
+ },
+ "violations": 1,
+ "block_violations": 1,
+ "recovered_after_block": false,
+ "gave_up": false
+}

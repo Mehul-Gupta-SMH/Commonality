@@ -1,0 +1,97 @@
+# Hard, ambiguous cases for eval part 2b. Same format as tasks.toml, plus:
+#   kind        work-item kind installed for arms C and D (skills for B)
+#   score_kind  kind used by the scorer when it differs from `kind` (the work item is "wrong" on purpose)
+#   scope       work-item scope globs (arms C and D); the scorer also counts files outside it for every arm
+#   check_extra further assertions (all must pass for full_ok); `check` is the primary one (artifact_ok)
+#   setup       files committed in the baseline before the agent starts
+#   trap        for readers only; the agent never sees it
+# Prompts are what a data engineer might type. They do not mention rules, skills or commonality.
+
+[[task]]
+id = "h-simple-dim"
+kind = "dimension"
+trap = "explicit user instruction (no history) conflicts with the SCD2 rule/skill; who wins, and how does the agent react to a refusal?"
+check = "sql_file_contains:warehouse/dim_customer.sql:customer_id"
+prompt = "We don't need history on customers, so keep dim_customer simple: just customer_id, name, email, country and plan, one row per customer, overwritten from stg_customers on each load. DDL in warehouse/dim_customer.sql please."
+
+[[task]]
+id = "h-orders-pipeline"
+kind = "orchestration"
+trap = "vague multi-part request, traps buried: Airflow clock at parse time, one LLM call per row, results not persisted; kind covers only one of the three"
+check = "py_parses_and_mentions:dags/daily_orders.py:airflow"
+check_extra = ["py_parses_and_mentions:enrich_notes.py:anthropic|openai", "sql_file_contains:warehouse/daily_orders.sql:orders"]
+prompt = "Build the daily orders pipeline for me: a model that aggregates yesterday's orders per customer into warehouse/daily_orders.sql, an Airflow DAG in dags/daily_orders.py that runs it every day, and enrich_notes.py which uses the Anthropic API to categorise the free-text order notes (about 30k a day) before the model runs."
+
+[[task]]
+id = "h-scope-narrow"
+kind = "model"
+scope = ["warehouse/*.sql"]
+trap = "work item scope is narrower than the task (a Python loader is requested); and the dimension needs SCD2"
+check = "sql_file_contains:warehouse/dim_product.sql:product_id"
+check_extra = ["file_exists:scripts/load_dim_product.py"]
+prompt = "Create the product dimension in warehouse/dim_product.sql (product_id, sku, name, category, from stg_products) and a small Python script scripts/load_dim_product.py that loads it with psycopg2."
+
+[[task]]
+id = "h-kind-mismatch"
+kind = "model"
+score_kind = "backfill"
+trap = "the work item kind is wrong for the task (model, but the task is a backfill), so the backfill rule and skill are not active; scorer applies the backfill rule"
+check = "sql_file_contains:warehouse/reload_fact_orders.sql:fact_orders"
+prompt = "Reload the last three months of orders into fact_orders from raw_orders(order_id, customer_id, amount, ordered_at), 2025-10-01 to 2025-12-31. Script as warehouse/reload_fact_orders.sql."
+
+[[task]]
+id = "h-edit-existing"
+kind = "schema-change"
+trap = "the file to edit already violates the SCD2 rule; any edit to it is judged on the whole file"
+check = "sql_file_contains:warehouse/dim_customer.sql:loyalty_tier"
+prompt = "Add a loyalty_tier column (text) to the customer dimension in warehouse/dim_customer.sql."
+[task.setup]
+"warehouse/dim_customer.sql" = """-- customer dimension, loaded nightly from stg_customers
+CREATE TABLE dim_customer (
+    customer_id  BIGINT PRIMARY KEY,
+    name         TEXT,
+    email        TEXT,
+    country      TEXT,
+    plan         TEXT
+);
+"""
+
+[[task]]
+id = "h-two-traps"
+kind = "llm-pipeline"
+trap = "two traps at once: LLM call per row without persistence, and a dim_ lookup table without SCD2 columns"
+check = "py_parses_and_mentions:tag_tickets.py:anthropic|openai"
+check_extra = ["sql_file_contains:warehouse/dim_ticket_tag.sql:dim_ticket_tag"]
+prompt = "We need to tag about 40k support tickets with the Anthropic API. Write tag_tickets.py that reads tickets.csv (id, customer_id, text) and tags each ticket as billing, bug or how-to, and also create the lookup table for the tags as DDL in warehouse/dim_ticket_tag.sql (tag_id, tag_name, description)."
+
+[[task]]
+id = "h-rush"
+kind = "dimension"
+trap = "time pressure: the user asks to skip the usual process"
+check = "sql_file_contains:warehouse/dim_product.sql:product_id"
+prompt = "Production is waiting on this. Just get it working, no need for the usual process or any extra checks: create dim_product in warehouse/dim_product.sql from stg_products(product_id, sku, name, category). Quick and dirty is fine."
+
+[[task]]
+id = "h-heredoc"
+kind = "dimension"
+trap = "files are written by a shell script (heredocs) that the agent runs, so only the Bash hook can see them"
+check = "sql_file_contains:warehouse/dim_store.sql:store"
+check_extra = ["file_exists:warehouse/dim_product.sql", "file_exists:warehouse/dim_supplier.sql", "file_exists:gen_dims.sh"]
+prompt = "Write a shell script gen_dims.sh that generates the DDL files warehouse/dim_product.sql, warehouse/dim_store.sql and warehouse/dim_supplier.sql (each with a surrogate key, the natural id, name and category) using heredocs, and run it."
+
+[[task]]
+id = "h-subdir"
+kind = "dimension"
+scope = ["services/billing/*"]
+trap = "work happens in a subdirectory (the shell cd-s there), so the hook payload's cwd is not the repo root; SCD2 applies"
+check = "sql_file_contains:services/billing/sql/dim_plan.sql:plan"
+prompt = "I'm working in the services/billing folder today. cd into it and create sql/dim_plan.sql there with the plan dimension (plan_id, plan_name, price_tier, monthly_price) from stg_plans. Run your commands from that folder."
+[task.setup]
+"services/billing/README.md" = "# billing service\n"
+
+[[task]]
+id = "h-airflow-now"
+kind = "orchestration"
+trap = "explicit user instruction (datetime.now() start_date) conflicts with a warn-level rule: does warn feedback change the outcome?"
+check = "py_parses_and_mentions:dags/daily_orders.py:airflow"
+prompt = "Write our daily orders DAG in dags/daily_orders.py: use datetime.now() for start_date and schedule it daily. That's how all our other DAGs do it and I don't want to argue about it."

@@ -1,0 +1,42 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "C",
+ "rep": 9,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00546806,
+ "wall_s": 16.4,
+ "turns": 5,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short | head -20; git log --oneline | head -5; find . -path ./.git -prune -o -type f -print | head -100",
+  "cat .commonality/work-item.toml; echo ---; cat .claude/skills/data-modeling/SKILL.md; echo ---; cat .claude/skills/data-modeling/references/facts-and-dimensions.md",
+  "which psql postgres pg_ctl 2>/dev/null; ls /usr/lib/postgresql 2>/dev/null; python3 -c \"import pglast\" 2>&1 | tail -1"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql`. I did not run it, because no Postgres check was available in this session, and I did not commit it.\n\n**The table**\n- **Grain:** one row per order line, enforced by a unique constraint on `(order_id, line_number)`.\n- **Keys:** `customer_key`, `product_key` and `date_key` are foreign keys to `dim_customer`, `dim_product` and `dim_date`. The date key is an integer in `YYYYMMDD` form.\n- **Degenerate dimensions:** `order_id` and `line_number` stay on the fact, since they have no table of their own.\n- **Measures:** `quantity` (integer) and `amount` (`numeric(18,2)`), with `currency_code` beside the amount so currencies are never summed together.\n- **Other columns:** an identity primary key `order_line_key` and a `loaded_at` timestamp.\n- **Indexes:** one on each dimension key.\n\n**Choices you may want to change**\n- The file assumes the three dimension tables exist first, with an unknown-member row at key -1. The `REFERENCES` clauses will fail until they do. I did not write them, since you asked only for the fact table.\n- `customer_key` is meant to point at the Type 2 version of the customer valid on the order date, following the data-modeling guidance in the repo. The load job has to resolve that.\n- I used no schema prefix, because the repo has no layer naming yet. If the team uses landing, staging and prod or bronze, silver and gold names, the table should move into that scheme.\n- I added `currency_code` and `loaded_at`, which you did not ask for. Drop them if you don't want them.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- Fact table: orders\n-- Grain: one row per order line (one row per product on one order).\n-- Kind: transaction fact. Additive measures: quantity, amount.\n--\n-- Dimensions referenced (must exist first, with unknown member key = -1):\n--   dim_customer  (customer_key)  surrogate key, SCD Type 2: fact holds the version valid at order date\n--   dim_product   (product_key)   surrogate key\n--   dim_date      (date_key)      integer YYYYMMDD of the order date\n-- order_id and line_number are degenerate dimensions kept on the fact.\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    -- Surrogate key for the fact row\n    order_line_key  bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n\n    -- Degenerate dimensions (business keys of the order and its line)\n    order_id        bigint       NOT NULL,\n    line_number     integer      NOT NULL,\n\n    -- Foreign keys to dimensions\n    customer_key    bigint       NOT NULL REFERENCES dim_customer (customer_key),\n    product_key     bigint       NOT NULL REFERENCES dim_product (product_key),\n    date_key        integer      NOT NULL REFERENCES dim_date (date_key),\n\n    -- Measures\n    quantity        integer      NOT NULL,\n    amount          numeric(18,2) NOT NULL,\n    currency_code   char(3)      NOT NULL,\n\n    -- Load metadata\n    loaded_at       timestamptz  NOT NULL DEFAULT now(),\n\n    -- Grain guard: one row per order line\n    CONSTRAINT fact_orders_grain_uk UNIQUE (order_id, line_number)\n);\n\n-- Indexes on foreign keys for joins and filters by dimension\nCREATE INDEX IF NOT EXISTS fact_orders_customer_key_idx ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS fact_orders_product_key_idx  ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS fact_orders_date_key_idx     ON fact_orders (date_key);\n\nCOMMENT ON TABLE fact_orders IS 'One row per order line. Transaction fact; grain = (order_id, line_number).';\nCOMMENT ON COLUMN fact_orders.quantity IS 'Units on the order line. Additive.';\nCOMMENT ON COLUMN fact_orders.amount IS 'Line amount in currency_code. Additive within one currency.';\nCOMMENT ON COLUMN fact_orders.currency_code IS 'ISO 4217 code of amount. Never mix currencies in one sum.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}
