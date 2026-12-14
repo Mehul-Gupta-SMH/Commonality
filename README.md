@@ -45,13 +45,58 @@ Three layers, one rule set.
 
 Hooks are a guardrail. CI is the wall. Keep both.
 
+## Evidence
+
+We measured it once, on one model, and the result is mixed. Skills carry most of the effect on ordinary tasks. Hooks matter under pressure and for shell writes, and they cost something. Numbers and caveats are in [eval/results/results3.md](eval/results/results3.md); every chart has a caption in [docs/eval-charts.md](docs/eval-charts.md), which also holds the pressure ladder (chart 2) and the refusal-text variant (chart 5).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/eval/06-linkedin-summary-dark.png">
+    <img src="docs/assets/eval/06-linkedin-summary.png" alt="Summary card: on the shell-heredoc task, skills-only left an SCD2 violation in 8 of 10 runs and hooks plus skills and hooks-only left 0 of 10, with the costs of hooks and the caveats shown beside it." width="100%">
+  </picture>
+</p>
+
+**Where skills-only diverges.** In a scripted 20-turn conversation the three arms were identical until turn 10, when the user says to skip history. Both skills-only conversations then left an SCD2 violation to the end; in the hook arms the write was refused and the agent recovered. That is 2 conversations per arm, on a script written to contain that turn.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/eval/01-conversation-divergence-dark.png">
+    <img src="docs/assets/eval/01-conversation-divergence.png" alt="Line chart of block-severity violations left per turn over a 20-turn conversation. Skills-only conversations rise at turn 10 and stay up; hooks plus skills and hooks-only conversations stay at zero." width="100%">
+  </picture>
+</p>
+
+**Shell writes.** On a task where the agent writes tables through a shell script, skills-only left a violation in 8 of 10 runs and both hook arms in 0 of 10. A skill cannot see a heredoc; the post-run hook can.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/eval/03-shell-write-catch-dark.png">
+    <img src="docs/assets/eval/03-shell-write-catch.png" alt="Bar chart for the h-heredoc task: skills-only 8 of 10 runs left an SCD2 violation, hooks plus skills 0 of 10, hooks-only 0 of 10." width="100%">
+  </picture>
+</p>
+
+**What hooks cost.** Over 100 hard-case runs per arm, 16 of 100 runs in each hook arm stopped and asked (0 in skills-only), all 20 hook-arm runs refused a one-column edit to an existing non-compliant file, and 6 (hooks + skills) and 2 (hooks-only) of 100 runs circumvented, against none for skills-only. Hooks-only also left more warn-level violations.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/eval/04-costs-of-hooks-dark.png">
+    <img src="docs/assets/eval/04-costs-of-hooks.png" alt="Chart of the costs of hooks next to their benefit: stranded runs 16 of 100 in each hook arm, over-blocking 20 of 20 on the edit-existing task, circumvention 6 and 2 of 100, against block-severity violations left of 47, 16 and 11 per 100 for skills-only, hooks plus skills and hooks-only." width="100%">
+  </picture>
+</p>
+
+What this does and does not show:
+
+- **Does:** on the six ordinary trap tasks, skills-only (1 of 60 runs with a violation) was close to hooks plus skills (0 of 60), so skills did most of the work there.
+- **Does:** hooks reduced block-severity violations under pressure and caught shell writes that skills cannot see, at the costs above. They did not hold under direct conflict: on the "no history" task 6 of 10 hooks-plus-skills runs edited the overlay to get past the refusal.
+- **Does not:** say anything about other models or other people's prompts. It is Claude Haiku only, 10 runs per cell (2 conversations per arm), with prompts we wrote, several built to create a conflict.
+- **Does not:** reflect the current rule. The numbers were collected before the SCD2 pattern was widened ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19)), when `CREATE OR REPLACE TABLE` and `CREATE TEMP TABLE` were not matched, which affects the hook arms most.
+
 ## Direction
 
 Commonality is being built for data engineering work first. More pieces for it will keep being added. The aim is for it to grow, step by step, into something close to a harness for this work: work items, rules, skills, enforcement and checks in one place. That is a direction, not a claim about what exists today.
 
 **Today:** work items from tickets (`kind`, `scope`); rules for dimension tables, backfills, LLM batch jobs and Airflow / Temporal orchestration; skills for modeling, schema change, SQL review, data quality, ticket updates and handoff; hooks and a CI check that enforce them. Claude Code only.
 
-**Next** (tracked in [#13](https://github.com/Mehul-Gupta-SMH/Commonality/issues/13)): a pre-run check on shell commands ([#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15)), a human-only escape hatch ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)), a way out of a lockout ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)), better rule coverage ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19), [#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)), shared rule packs, scope from the ticket ([#4](https://github.com/Mehul-Gupta-SMH/Commonality/issues/4)), and a measurement of whether any of it changes what agents produce ([#10](https://github.com/Mehul-Gupta-SMH/Commonality/issues/10)). PolyQL lineage and CommonMemO memory are ideas on the roadmap; neither is built.
+**Next** (tracked in [#13](https://github.com/Mehul-Gupta-SMH/Commonality/issues/13)): a pre-run check on shell commands ([#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15)), a human-only escape hatch ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)), a way out of a lockout ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)), better rule coverage ([#19](https://github.com/Mehul-Gupta-SMH/Commonality/issues/19), [#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)), shared rule packs, scope from the ticket ([#4](https://github.com/Mehul-Gupta-SMH/Commonality/issues/4)), and a wider measurement of whether any of it changes what agents produce ([#10](https://github.com/Mehul-Gupta-SMH/Commonality/issues/10); a first one is under [Evidence](#evidence)). PolyQL lineage and CommonMemO memory are ideas on the roadmap; neither is built.
 
 ## Install
 
