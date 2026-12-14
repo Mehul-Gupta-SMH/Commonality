@@ -51,6 +51,27 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(violations("a.sql", GOOD_DIM), set())
         self.assertEqual(violations("a.sql", "CREATE TABLE fact_sales (id INT);"), set())
 
+    def test_scd2_covers_every_create_table_form(self):
+        for head in ("CREATE OR REPLACE TABLE", "CREATE TEMP TABLE", "CREATE TEMPORARY TABLE",
+                     "CREATE TRANSIENT TABLE", "CREATE EXTERNAL TABLE", "CREATE TABLE IF NOT EXISTS",
+                     "CREATE OR REPLACE TEMP TABLE", "create or replace\n  transient table if not exists"):
+            with self.subTest(head=head):
+                self.assertEqual(violations("a.sql", head + " analytics.dim_customer (id INT);"),
+                                 {"data.scd2-dimensions"})
+                self.assertEqual(violations("a.sql", head + " analytics.dim_customer (id INT, effective_from DATE, "
+                                                            "effective_to DATE, is_current BOOL);"), set())
+
+    def test_scd2_leaves_views_and_other_tables_alone(self):
+        # a view's columns come from a query; the history columns belong on the table underneath (deliberate, #19)
+        for text in ("CREATE VIEW dim_customer AS SELECT 1;",
+                     "CREATE OR REPLACE VIEW dim_customer AS SELECT 1;",
+                     "CREATE MATERIALIZED VIEW dim_customer AS SELECT 1;",
+                     "CREATE OR REPLACE TABLE fact_sales (id INT);",
+                     "CREATE TEMP TABLE staging_orders (id INT);",
+                     "CREATE TABLE IF NOT EXISTS fact_sales (id INT);"):
+            with self.subTest(text=text):
+                self.assertEqual(violations("a.sql", text), set())
+
     def test_llm_loop_and_persistence(self):
         self.assertEqual(violations("a.py", LOOP), {"llm.batch-not-loop", "llm.persist-results"})
         self.assertEqual(violations("a.py", LOOP + "db.commit()\n"), {"llm.batch-not-loop"})
