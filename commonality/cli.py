@@ -1,6 +1,7 @@
 """commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness). Add --debug for tracebacks."""
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -138,26 +139,45 @@ def cmd_work(args):
     return 0
 
 
-def _rel(root, p):
-    """`p` relative to the repo root when it is an absolute path inside it."""
-    if not Path(p).is_absolute():
-        return Path(p).as_posix()
+def _find_root(cwd):
+    """The repo root for a hook running in `cwd`, which may be a subdirectory (the agent can `cd`).
+    The nearest ancestor holding the lock; failing that the nearest with commonality.toml, then the nearest
+    with a .git entry. With no marker anywhere, `cwd` itself: the caller then reports the missing lock
+    instead of guessing a parent."""
+    start = Path(cwd).resolve()
+    for marker in (core.LOCK, core.OVERLAY, ".git"):
+        for d in (start, *start.parents):
+            if (d / marker).exists():
+                return d
+    return start
+
+
+def _rel(root, p, cwd=None):
+    """`p` relative to the repo root. A relative `p` is relative to `cwd` (the directory the agent is in),
+    not to the root; a path outside the root is returned as it is."""
+    q = Path(p)
+    if not q.is_absolute():
+        q = Path(cwd or root) / q
     try:
-        return Path(p).resolve().relative_to(Path(root).resolve()).as_posix()
+        return Path(os.path.normpath(q)).relative_to(Path(root).resolve()).as_posix()
     except ValueError:
-        return Path(p).as_posix()
+        try:
+            return Path(os.path.normpath(q.resolve())).relative_to(Path(root).resolve()).as_posix()
+        except ValueError:
+            return Path(os.path.normpath(q)).as_posix()
 
 
-def _proposed(root, tool, ti):
-    """Yield (path, text) for the file as it would be after this Write/Edit/MultiEdit, if we can tell."""
+def _proposed(root, tool, ti, cwd=None):
+    """Yield (path relative to root, text) for the file as it would be after this Write/Edit/MultiEdit, if we can tell."""
     p = ti.get("file_path")
     if not p:
         return
+    rel = _rel(root, p, cwd)
     if tool == "Write":
-        yield p, ti.get("content", "")
+        yield rel, ti.get("content", "")
     elif tool in ("Edit", "MultiEdit"):
         try:
-            text = (Path(root) / p).read_text()
+            text = (Path(root) / rel).read_text()
         except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
             return
         for e in ti.get("edits", []) if tool == "MultiEdit" else [ti]:
@@ -165,7 +185,7 @@ def _proposed(root, tool, ti):
             if not old or new is None or old not in text:
                 return  # cannot tell what this would produce; the post-edit check still runs
             text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
-        yield p, text
+        yield rel, text
 
 
 def _git(root, *args):
@@ -193,13 +213,14 @@ def _worktree_state(root):
     return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files}
 
 
-def _bash_hook(payload, root):
+def _bash_hook(payload, cwd):
     """A shell command can write any file without the edit hooks seeing it. Instead of parsing the
     command, compare the files git sees as changed before and after it, and check the ones it touched."""
-    state = _worktree_state(root)
+    state = _worktree_state(cwd)
     if state is None:
         return 0
     top, gitdir, now = state
+    root = _find_root(cwd)  # where the lock, rules and work item live; git paths below are relative to `top`
     snap = gitdir / "commonality-bash-snapshot.json"
     if payload.get("hook_event_name") == "PreToolUse":
         snap.write_text(json.dumps(now))  # never blocks: the agent must be able to run `commonality init`
@@ -212,10 +233,11 @@ def _bash_hook(payload, root):
     changed = {p for p, h in now["files"].items() if before["files"].get(p) != h}
     if before["head"] and now["head"] != before["head"]:  # the command committed: its files are clean now
         changed |= set(_git(top, "diff", "--name-only", before["head"], now["head"]).stdout.split("\n")) - {""}
-    changed = sorted(p for p in changed if _scoped(p))
-    item = core.load_work_item(top)
+    changed = sorted(_rel(root, Path(top) / p) for p in changed)
+    changed = [p for p in changed if _scoped(p)]
+    item = core.load_work_item(root)
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
-    found = list(_violations(top, core.load_rules(top), changed, item and item["kind"]))
+    found = list(_violations(root, core.load_rules(root), changed, item and item["kind"]))
     blocking = lines + [_fmt(*v) for v in found if v[1].severity == "block"]
     if blocking:
         print("A shell command changed files that break the active rules or work item. "
@@ -227,8 +249,9 @@ def _bash_hook(payload, root):
     return 0
 
 
-def _edited_paths(tool_input):
-    return [tool_input["file_path"]] if "file_path" in tool_input else []
+def _edited_paths(tool_input, root, cwd):
+    """The edited file as a path relative to the repo root (a relative file_path is relative to cwd)."""
+    return [_rel(root, tool_input["file_path"], cwd)] if tool_input.get("file_path") else []
 
 
 def cmd_hook():
@@ -246,9 +269,10 @@ def cmd_hook():
 
 
 def _hook(payload):
-    root = payload.get("cwd") or Path.cwd()
+    cwd = Path(payload.get("cwd") or Path.cwd())
+    root = _find_root(cwd)  # the agent may have cd-ed into a subdirectory
     if payload.get("tool_name") == "Bash":
-        return _bash_hook(payload, root)
+        return _bash_hook(payload, cwd)
     if payload.get("tool_name") not in EDIT_TOOLS:
         return 0
     if payload.get("hook_event_name") == "PreToolUse":
@@ -256,20 +280,20 @@ def _hook(payload):
             print(f"Edits are blocked until the rules are installed. {problem}", file=sys.stderr)
             return 2
         item = core.load_work_item(root)
-        for p in _edited_paths(payload.get("tool_input", {})):
-            if problem := core.scope_problem(item, _rel(root, p)):
+        for p in _edited_paths(payload.get("tool_input", {}), root, cwd):
+            if problem := core.scope_problem(item, p):
                 print(f"Edit blocked by the active work item. {problem}", file=sys.stderr)
                 return 2
         kind = item and item["kind"]
         rules = core.load_rules(root)
-        blocked = [_fmt(p, r, d) for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}))
+        blocked = [_fmt(p, r, d) for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd)
                    for r, d in core.check_text(rules, p, text, kind) if r.severity == "block"]
         if blocked:
             print("Edit not applied; it would break a blocking rule:\n" + "\n".join(blocked), file=sys.stderr)
             return 2
         return 0
     item = core.load_work_item(root)
-    found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {})),
+    found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {}), root, cwd),
                              item and item["kind"]))
     if not found:
         return 0

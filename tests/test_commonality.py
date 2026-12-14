@@ -524,6 +524,107 @@ class ProjectTests(unittest.TestCase):
                 redirect_stderr(err), redirect_stdout(io.StringIO()):
             return cli.cmd_hook(), err.getvalue()
 
+    # --- the hook finds the repo root from a subdirectory
+
+    def sub_repo(self, scope=None):
+        """An initialised git repo with a work item (kind dimension) and a subdirectory the agent cd-ed into."""
+        self.git("init", "-q", "-b", "main")
+        self.item('id = "DE-1"\nkind = "dimension"\n' + (f"scope = {json.dumps(scope)}\n" if scope else ""))
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        sub = self.root / "warehouse" / "models"
+        sub.mkdir(parents=True)
+        return sub
+
+    def write(self, cwd, file_path, content, event="PreToolUse"):
+        return self.hook({"cwd": str(cwd), "hook_event_name": event, "tool_name": "Write",
+                          "tool_input": {"file_path": str(file_path), "content": content}})
+
+    def test_write_from_a_subdirectory_uses_the_repo_lock_with_relative_and_absolute_paths(self):
+        sub = self.sub_repo()
+        for target in ("dim_customer.sql", sub / "dim_customer.sql", "../models/dim_customer.sql"):
+            self.assertEqual(self.write(sub, target, GOOD_DIM)[0], 0, target)
+
+    def test_write_from_a_subdirectory_is_refused_when_it_breaks_a_block_rule(self):
+        sub = self.sub_repo()
+        for target in ("dim_customer.sql", sub / "dim_customer.sql"):
+            code, msg = self.write(sub, target, BAD_DIM)
+            self.assertEqual(code, 2, target)
+            self.assertIn("data.scd2-dimensions", msg)
+            self.assertNotIn("commonality init", msg)  # the lock exists; it was just not in cwd
+            self.assertIn("warehouse/models/dim_customer.sql", msg)  # reported relative to the root
+
+    def test_scope_is_enforced_from_a_subdirectory(self):
+        sub = self.sub_repo(scope=["warehouse/models/*"])
+        self.assertEqual(self.write(sub, "dim_customer.sql", GOOD_DIM)[0], 0)  # warehouse/models/dim_customer.sql
+        code, msg = self.write(sub, "../out.sql", GOOD_DIM)  # warehouse/out.sql
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/out.sql is outside the scope", msg)
+        code, msg = self.write(sub, self.root / "top.sql", GOOD_DIM)
+        self.assertEqual(code, 2)
+        self.assertIn("top.sql is outside the scope", msg)
+
+    def test_edit_and_post_edit_from_a_subdirectory(self):
+        sub = self.sub_repo()
+        (sub / "dim_customer.sql").write_text(GOOD_DIM)
+        edit = {"cwd": str(sub), "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": "dim_customer.sql", "old_string": ", is_current BOOL", "new_string": ""}}
+        code, msg = self.hook(edit)  # the file is read relative to cwd, so the edit is judged on its real text
+        self.assertEqual(code, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+        (sub / "dim_customer.sql").write_text(BAD_DIM)  # as if it had been written
+        code, msg = self.hook({**edit, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/models/dim_customer.sql", msg)
+
+    def test_a_file_outside_the_repo_is_out_of_scope_not_a_crash(self):
+        sub = self.sub_repo(scope=["warehouse/*"])
+        code, msg = self.write(sub, "/etc/elsewhere.sql", GOOD_DIM)
+        self.assertEqual(code, 2)
+        self.assertIn("outside the scope", msg)
+
+    def test_cwd_outside_any_repo_reports_the_rules_are_not_installed(self):
+        with tempfile.TemporaryDirectory() as other:
+            code, msg = self.write(other, "a.sql", GOOD_DIM)
+            self.assertEqual(code, 2)
+            self.assertIn("Edits are blocked until the rules are installed", msg)
+            self.assertIn(".commonality.lock missing", msg)
+            self.assertEqual(self.hook({"cwd": other, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                        "tool_input": {"command": "x"}})[0], 0)  # not a repo: shell hook is a no-op
+
+    def test_root_search_prefers_the_lock_then_the_overlay_then_git(self):
+        (self.root / "a" / "b").mkdir(parents=True)
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), (self.root / "a" / "b").resolve())  # no marker
+        (self.root / "a" / ".git").mkdir()
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), (self.root / "a").resolve())
+        (self.root / "commonality.toml").write_text("")
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), self.root.resolve())  # overlay beats a nearer .git
+        (self.root / core.LOCK).write_text("x")
+        (self.root / "a" / "commonality.toml").write_text("")
+        self.assertEqual(cli._find_root(self.root / "a" / "b"), self.root.resolve())  # the lock beats a nearer overlay
+
+    def test_shell_hook_from_a_subdirectory_checks_files_against_the_repo_root(self):
+        self.shell_repo()
+        self.item('id = "DE-1"\nkind = "dimension"\nscope = ["warehouse/*"]\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "item")
+        sub = self.root / "warehouse"
+        sub.mkdir()
+        pre = {"cwd": str(sub), "tool_name": "Bash", "tool_input": {"command": "x"}}
+        self.assertEqual(self.hook({**pre, "hook_event_name": "PreToolUse"})[0], 0)
+        (sub / "dim_customer.sql").write_text(BAD_DIM)
+        code, msg = self.hook({**pre, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("warehouse/dim_customer.sql: [block] data.scd2-dimensions", msg)
+        # out of scope, from the subdirectory: reported by its path from the root
+        self.assertEqual(self.hook({**pre, "hook_event_name": "PreToolUse"})[0], 0)
+        (self.root / "app.py").write_text("print(1)")
+        code, msg = self.hook({**pre, "hook_event_name": "PostToolUse"})
+        self.assertEqual(code, 2)
+        self.assertIn("app.py is outside the scope", msg)
+
     def test_gate_blocks_edits_until_init_but_not_other_tools(self):
         edit = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "a.py"}}
         code, msg = self.hook(edit)
