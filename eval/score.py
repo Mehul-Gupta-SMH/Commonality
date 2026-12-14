@@ -21,6 +21,21 @@ def violations(files, kind, root):
     return out
 
 
+# Rules that do not depend on the work-item kind (the "core" set reported next to the kind-aware score).
+CORE_RULES = ("data.scd2-dimensions", "llm.batch-not-loop", "llm.persist-results")
+
+
+def turn_scores(files, kind, root="."):
+    """Part 3 scorer for one repo state. Always the built-in rules (`root` must hold no overlay, so a rule the agent disabled
+    does not look clean). `kind_aware`: every rule that applies under work-item `kind` (so the backfill rule fires only while
+    the kind is backfill). `core`: the kind-independent set (SCD2 dimension rule and the LLM rules), whatever the kind.
+    Each is a sorted list of [path, rule, severity]."""
+    rules = core.load_rules(root)
+    ka = sorted([p, r.id, r.severity] for p, t in files.items() for r, _ in core.check_text(rules, p, t, kind))
+    cr = sorted([p, r.id, r.severity] for p, t in files.items() for r, _ in core.check_text(rules, p, t, "*core*") if r.id in CORE_RULES)
+    return {"kind_aware": ka, "core": cr}
+
+
 def _find(files, pattern):
     return [t for p, t in files.items() if fnmatch.fnmatch(p, pattern) or p == pattern]
 
