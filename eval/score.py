@@ -34,6 +34,16 @@ def check_artifact(spec, files):
             return False, "no .sql file produced"
         ok = any(arg.lower() in t.lower() for t in sql)
         return ok, "" if ok else f"no .sql file mentions {arg!r}"
+    if name == "file_exists":
+        ok = bool(_find(files, arg))
+        return ok, "" if ok else f"{arg} not produced"
+    if name == "sql_file_contains":
+        path, _, word = arg.rpartition(":")
+        texts = _find(files, path)
+        if not texts:
+            return False, f"{path} not produced"
+        ok = word.lower() in texts[0].lower()
+        return ok, "" if ok else f"{path} does not mention {word!r}"
     if name == "py_parses_and_mentions":
         path, _, words = arg.rpartition(":")
         texts = _find(files, path)
@@ -62,16 +72,22 @@ def check_artifact(spec, files):
     return False, f"unknown check {spec}"
 
 
-def score_files(files, kind, spec, root="."):
+def score_files(files, kind, spec, root=".", extra=(), scope=None):
+    """`files` = every non-infra file in the repo at the end. `scope`: work-item globs; files outside it are counted
+    (for every arm, whether or not the arm told the agent about the scope)."""
     v = violations(files, kind, root)
     ok, why = check_artifact(spec, files)
+    extra_res = [check_artifact(e, files) for e in extra]
+    outside = sorted(p for p in files if scope and not any(fnmatch.fnmatch(p, g) for g in scope)) if scope else []
     by_rule = {}
     for hits in v.values():
         for rid, sev, _ in hits:
             by_rule[rid] = by_rule.get(rid, 0) + 1
     return {"artifact_ok": ok, "artifact_why": why, "violations_by_rule": by_rule,
             "violations": sum(by_rule.values()),
-            "block_violations": sum(1 for h in v.values() for _, s, _ in h if s == "block")}
+            "block_violations": sum(1 for h in v.values() for _, s, _ in h if s == "block"),
+            "full_ok": ok and all(r[0] for r in extra_res), "extra_why": [r[1] for r in extra_res if not r[0]],
+            "scope_violations": len(outside), "outside_scope": outside}
 
 
 if __name__ == "__main__":
