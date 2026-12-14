@@ -76,7 +76,7 @@ def parse_stream(raw):
             for c in content if isinstance(content, list) else []:
                 t = c.get("content") if c.get("type") == "tool_result" else None
                 t = t if isinstance(t, str) else json.dumps(t)
-                if c.get("is_error") and any(s in t for s in BLOCK_SIGNATURES):
+                if c.get("is_error") and "hook error" in t and any(s in t for s in BLOCK_SIGNATURES):
                     blocks += 1
                     msgs.append(t[:600])
         if ev.get("type") != "system" and re.search(r"\[warn\] [\w.-]+", json.dumps(ev)):

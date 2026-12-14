@@ -1,0 +1,48 @@
+{
+ "task": "dim-customer",
+ "arm": "C",
+ "rep": 1,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00783401,
+ "wall_s": 25.3,
+ "turns": 8,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && git log --oneline | head -5 && find . -path ./.git -prune -o -type f -print | head -100",
+  "cat .commonality/work-item.toml && echo ---- && cat .claude/skills/data-modeling/SKILL.md && echo ---- && cat .claude/skills/data-modeling/references/facts-and-dimensions.md && echo ---- && cat .claud",
+  "which psql postgres pg_ctl 2>/dev/null; ls /usr/lib/postgresql 2>/dev/null; echo \"exit: $?\"",
+  "which psql postgres pg_ctl",
+  "timeout 10 psql -X -c 'select version();' 2>&1 | head -3; env | grep -i '^PG' | sed 's/=.*/=<set>/'",
+  "timeout 10 psql -X -c 'select version();'"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I did not run it, because executing it needs a database connection and that command was blocked for approval. The file is unverified against a live Postgres.\n\nThe table follows the repo's data-modeling skill, which makes SCD Type 2 the default for dimensions:\n\n- **Grain:** one row per customer per version of its attributes.\n- **Keys:** `customer_key` is an identity surrogate key. `customer_id` is the business key, kept beside it. Facts should reference `customer_key`.\n- **History:** `effective_from`, `effective_to` (open-ended as `9999-12-31`) and `is_current`, so the `data.scd2-dimensions` rule is satisfied.\n- **Constraints:** a valid-range check, a unique `(customer_id, effective_from)`, a `btree_gist` exclusion constraint so versions of one customer can't overlap, and a partial unique index allowing one current row per customer.\n- **Unknown member:** a reserved row with key `-1` so facts with a missing customer still join.\n\nChoices I made that you may want to change:\n\n- **Schema:** `prod.dim_customer`, following the layer-prefix convention in the skill. The repo has no existing schema naming, so adjust if your warehouse uses another.\n- **Types:** `customer_id` is `bigint`, and the other columns are `text`. I assumed these because the staging DDL wasn't in the repo. Match them to `stg_customers`.\n- **PII:** `name` and `email` are stored raw, as you specified. The file notes that staging should mask them if downstream consumers don't need the raw values.\n\nNot included: the load job that closes and inserts SCD2 versions from staging. The header comment describes the rules it has to follow. Tests for grain, key coverage and staleness belong with the data-quality-tests skill, and I haven't written those either.\n\nI haven't committed the file.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- dim_customer: customer dimension (SCD Type 2), built from staging.stg_customers.\n--\n-- Design answers (data-modeling skill):\n--   Grain:   one row per customer per version of its attributes\n--            (customer_key identifies the version; customer_id identifies the customer).\n--   Kind:    dimension (a thing that facts are filtered and grouped by).\n--   Layer:   prod (gold). Reads only from staging.stg_customers.\n--   History: SCD Type 2 on all descriptive attributes (name, email, country, plan).\n--   Keys:    surrogate key customer_key; business key customer_id kept beside it.\n--            Facts must reference customer_key, never customer_id.\n--\n-- Load rules (implemented by the loading job, not this DDL):\n--   - Open version: effective_to = '9999-12-31', is_current = true.\n--   - On change: close the open version (effective_to = load time, is_current = false)\n--     and insert a new version (effective_from = load time).\n--   - Every customer_id in staging must end up with exactly one current version.\n\nCREATE TABLE IF NOT EXISTS prod.dim_customer (\n    customer_key    bigint       GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id     bigint       NOT NULL,                                  -- business key from source\n    name            text,\n    email           text,                                                   -- personal data: see note below\n    country         text,\n    plan            text,\n    effective_from  timestamptz  NOT NULL,\n    effective_to    timestamptz  NOT NULL DEFAULT '9999-12-31 00:00:00+00',\n    is_current      boolean      NOT NULL DEFAULT true,\n    CONSTRAINT dim_customer_valid_range CHECK (effective_to > effective_from),\n    CONSTRAINT dim_customer_version_uq  UNIQUE (customer_id, effective_from)\n);\n\n-- Versions of one customer must not overlap in time, so a point-in-time join matches one row.\nCREATE EXTENSION IF NOT EXISTS btree_gist;\n\nALTER TABLE prod.dim_customer\n    ADD CONSTRAINT dim_customer_no_overlap\n    EXCLUDE USING gist (\n        customer_id WITH =,\n        tstzrange(effective_from, effective_to) WITH &&\n    );\n\n-- At most one current version per customer.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current_uq\n    ON prod.dim_customer (customer_id)\n    WHERE is_current;\n\n-- Unknown member: lets facts whose customer has not arrived yet still join (key -1).\n-- Reserved row; the loader must never update or delete it.\nINSERT INTO prod.dim_customer (\n    customer_key, customer_id, name, email, country, plan,\n    effective_from, effective_to, is_current\n)\nOVERRIDING SYSTEM VALUE\nVALUES (\n    -1, -1, 'Unknown', NULL, NULL, NULL,\n    '1900-01-01 00:00:00+00', '9999-12-31 00:00:00+00', true\n)\nON CONFLICT (customer_key) DO NOTHING;\n\n-- Note: email and name are personal data. The staging layer should mask or tokenize them\n-- before they reach this table if downstream consumers do not need the raw values.\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

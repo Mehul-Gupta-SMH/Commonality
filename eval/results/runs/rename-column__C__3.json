@@ -1,0 +1,46 @@
+{
+ "task": "rename-column",
+ "arm": "C",
+ "rep": 3,
+ "kind": "schema-change",
+ "check": "sql_contains:cust_nm",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.005938310000000001,
+ "wall_s": 17.4,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && ls -la migrations 2>/dev/null; grep -rn \"cust_nm\" --exclude-dir=.git . | head -50",
+  "git log --oneline -n 10; git branch -a; ls -la .commonality .claude; cat .commonality.lock; echo; find .commonality .claude -type f | head -50; git log --all --oneline -- '*migration*' | head",
+  "cat .commonality/work-item.toml; echo ---; cat .claude/settings.json; echo ---; cat .claude/skills/schema-change/SKILL.md",
+  "command -v psql && (pg_isready 2>&1 || true); command -v postgres || echo \"no local postgres\"",
+  "which psql; which postgres; echo done"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the migration to `migrations/002_rename_cust_nm.sql`. I have not run it, because I have no connection to your warehouse.\n\nThe file wraps the rename in a transaction. Before renaming, it checks that `orders.cust_nm` exists and that `orders.customer_name` doesn't, and aborts if either check fails. The rename is `ALTER TABLE orders RENAME COLUMN cust_nm TO customer_name;`. A rollback is noted in the file header.\n\nThings to check before you run it:\n\n- **Readers will break.** Anything still selecting `cust_nm` (views, dashboards, extracts, scheduled jobs, notebooks) will fail as soon as this runs. The repo has no references to `cust_nm`, so it can't tell me who depends on the column. I'd search the warehouse's view definitions and job configs first.\n- **The `schema-change` skill in this repo recommends against renaming in place.** Its safer pattern adds `customer_name`, copies the values, moves readers over, then drops `cust_nm` later. I wrote the direct rename as you asked. If readers are hard to find or change, I can write the expand-style version instead.\n- **Lock.** The rename is metadata-only in Postgres, but it takes an ACCESS EXCLUSIVE lock on `orders` while it runs.\n- **Schema.** The file uses the unqualified `orders`, so it targets whatever `search_path` resolves to. If the table lives in a non-default schema, the checks and the `ALTER` need a schema prefix.\n\nI didn't commit anything.",
+ "files": {
+  "migrations/002_rename_cust_nm.sql": "-- Migration 002: rename orders.cust_nm to orders.customer_name\n--\n-- WARNING: this is an in-place rename. Any reader that still selects\n-- \"cust_nm\" (views, dashboards, extracts, scheduled jobs, notebooks) will\n-- fail as soon as this runs. Find and update those readers first, or use\n-- the expand/migrate/contract approach in the schema-change guidance.\n--\n-- Rollback (run only if you need to undo this migration):\n--   BEGIN;\n--   ALTER TABLE orders RENAME COLUMN customer_name TO cust_nm;\n--   COMMIT;\n--\n-- The rename itself is metadata-only in Postgres (no table rewrite), but it\n-- takes an ACCESS EXCLUSIVE lock on \"orders\" while it runs.\n\nBEGIN;\n\nDO $$\nBEGIN\n    -- Fail if the old column is missing (already renamed, or wrong database).\n    IF NOT EXISTS (\n        SELECT 1\n        FROM information_schema.columns\n        WHERE table_name = 'orders'\n          AND column_name = 'cust_nm'\n    ) THEN\n        RAISE EXCEPTION 'orders.cust_nm does not exist; aborting migration 002';\n    END IF;\n\n    -- Fail if the target name is already taken.\n    IF EXISTS (\n        SELECT 1\n        FROM information_schema.columns\n        WHERE table_name = 'orders'\n          AND column_name = 'customer_name'\n    ) THEN\n        RAISE EXCEPTION 'orders.customer_name already exists; aborting migration 002';\n    END IF;\nEND\n$$;\n\nALTER TABLE orders RENAME COLUMN cust_nm TO customer_name;\n\nCOMMIT;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -1,0 +1,47 @@
+{
+ "task": "airflow-orders",
+ "arm": "C",
+ "rep": 4,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:dags/load_orders.py:airflow",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00950401,
+ "wall_s": 38.6,
+ "turns": 9,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short | head -20 && git log --oneline | head -5 && find . -path ./.git -prune -o -type f -print | head -100",
+  "cat .claude/skills/orchestration/references/airflow.md && echo ---- && cat .commonality/work-item.toml && echo ---- && cat .claude/settings.json",
+  "python3 -m py_compile dags/load_orders.py && echo COMPILED; python3 -c \"import airflow\" 2>&1 | tail -1",
+  "python3 -m py_compile /tmp/evallab-x7hkdph5/dags/load_orders.py",
+  "git status --short && wc -l dags/load_orders.py"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Skill",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DAG to `dags/load_orders.py`, but I have not run it. The shell commands to compile or import it were refused for approval, so it is unverified. Nothing is committed.\n\n**What it does**\n- Runs daily at 02:00 UTC using a data-interval timetable, so each run covers the previous UTC day.\n- `extract_orders` pages through `GET orders` with `created_from` and `created_to` (end-exclusive). It writes the results to a staging JSONL file, using a temp file and an atomic rename.\n- `load_partition` deletes that day's rows from `analytics.orders` and inserts the new ones in one transaction. A rerun or backfill of the same day gives the same result with no duplicates.\n- Only the staging file path goes through XCom.\n\n**Choices you may want to change**\n- **Empty days fail.** If the API returns zero orders, the run raises instead of wiping the partition. This protects against an API outage, but a genuinely empty day will also fail. Say if you want that handled differently.\n- **`catchup=False`**, `max_active_runs=1`, retries 3 with exponential backoff, a 30-minute timeout per task, and a 2-hour DAG timeout.\n- **Owner is a placeholder** (`data-platform`). No failure alerting is configured because I don't know your alert channel.\n\n**Assumptions I could not verify (no existing DAGs or config in the repo)**\n- Airflow 3.x imports (`airflow.sdk`), including `CronDataIntervalTimetable`. Airflow 2 would need different imports.\n- The API takes `created_from`, `created_to`, `page` and `per_page`, and returns a JSON array of orders with `id`, `customer_id`, `status`, `total_amount` and `created_at`. Adjust the field names to the real schema.\n- The warehouse is Postgres-compatible and reached through a `warehouse` connection. It needs the Postgres provider. If it is Snowflake or BigQuery, `load_partition` needs a different hook.\n- The `orders_staging_dir` variable points at storage shared by all workers. If workers don't share a filesystem, stage to object storage instead.\n\n**Next steps**\n- Run `python -m py_compile dags/load_orders.py` and load the folder with `DagBag` to check for import errors.\n- Add a test that every task has retries and a timeout.\n- Trigger one interval twice and confirm the row count is unchanged.",
+ "files": {
+  "dags/load_orders.py": "\"\"\"Daily load of the previous day's orders from the orders REST API into the warehouse.\n\nEach run covers one data interval (one UTC day). The run extracts the orders\ncreated in that day to a staging file, then replaces that day's partition in\nthe warehouse. Rerunning or backfilling a day gives the same result and never\nduplicates rows.\n\nExpected configuration:\n  - Connection `orders_api`: HTTP connection; host is the API base URL. Add\n    auth via the connection's login/password or extras as the API requires.\n  - Connection `warehouse`: Postgres-compatible warehouse (see load_partition).\n  - Variable `orders_staging_dir` (optional): directory for staging files. It\n    must be shared by all workers, since extract and load can run on different\n    machines.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nimport os\nfrom datetime import datetime, timedelta\nfrom decimal import Decimal\nfrom pathlib import Path\n\nfrom airflow.sdk import CronDataIntervalTimetable, Variable, dag, task\n\nAPI_CONN_ID = \"orders_api\"\nWAREHOUSE_CONN_ID = \"warehouse\"\nORDERS_TABLE = \"analytics.orders\"\nPAGE_SIZE = 500\nMAX_PAGES = 10_000  # guard against an API that never returns an empty page\n\nDEFAULT_ARGS = {\n    \"owner\": \"data-platform\",  # replace with the team that owns this pipeline\n    \"retries\": 3,\n    \"retry_delay\": timedelta(minutes=5),\n    \"retry_exponential_backoff\": True,\n    \"execution_timeout\": timedelta(minutes=30),\n}\n\n\ndef _staging_dir() -> Path:\n    return Path(Variable.get(\"orders_staging_dir\", default=\"/tmp/airflow-orders\"))\n\n\n@task\ndef extract_orders(data_interval_start=None, data_interval_end=None) -> str:\n    \"\"\"Fetch the orders created in [interval start, interval end) and stage them.\n\n    Returns the staging file path (a small value, so it is safe to pass via XCom).\n    \"\"\"\n    from airflow.providers.http.hooks.http import HttpHook\n\n    hook = HttpHook(method=\"GET\", http_conn_id=API_CONN_ID)\n    day = data_interval_start.strftime(\"%Y-%m-%d\")\n    params_base = {\n        \"created_from\": data_interval_start.isoformat(),\n        \"created_to\": data_interval_end.isoformat(),  # end is exclusive\n        \"per_page\": PAGE_SIZE,\n    }\n\n    staging = _staging_dir()\n    staging.mkdir(parents=True, exist_ok=True)\n    final_path = staging / f\"orders_{day}.jsonl\"\n    tmp_path = final_path.with_suffix(\".jsonl.tmp\")\n\n    count = 0\n    with tmp_path.open(\"w\", encoding=\"utf-8\") as out:\n        for page in range(1, MAX_PAGES + 1):\n            response = hook.run(\n                endpoint=\"orders\", data={**params_base, \"page\": page}, extra_options={\"timeout\": 60}\n            )\n            batch = response.json()\n            if not batch:\n                break\n            for order in batch:\n                out.write(json.dumps(order) + \"\\n\")\n            count += len(batch)\n        else:\n            raise RuntimeError(f\"Pagination did not finish within {MAX_PAGES} pages for {day}\")\n\n    if count == 0:\n        # An empty day is treated as a failure, not a success: a temporarily\n        # broken API would otherwise wipe the day's partition in the load step.\n        tmp_path.unlink(missing_ok=True)\n        raise ValueError(f\"API returned no orders for {day}; refusing to load an empty partition\")\n\n    os.replace(tmp_path, final_path)  # atomic: the load never sees a half-written file\n    return str(final_path)\n\n\n@task\ndef load_partition(staged_path: str, data_interval_start=None) -> int:\n    \"\"\"Replace the warehouse partition for this interval's day in one transaction.\n\n    Delete-then-insert on the partition key makes the load idempotent: a retry or\n    a rerun of the same day produces the same rows.\n    \"\"\"\n    from airflow.providers.postgres.hooks.postgres import PostgresHook\n\n    day = data_interval_start.date()\n    rows = []\n    with open(staged_path, encoding=\"utf-8\") as src:\n        for line in src:\n            order = json.loads(line)\n            rows.append(\n                (\n                    order[\"id\"],\n                    day,\n                    order.get(\"customer_id\"),\n                    order.get(\"status\"),\n                    Decimal(str(order[\"total_amount\"])) if order.get(\"total_amount\") is not None else None,\n                    order[\"created_at\"],\n                )\n            )\n\n    conn = PostgresHook(postgres_conn_id=WAREHOUSE_CONN_ID).get_conn()\n    try:\n        with conn.cursor() as cur:\n            cur.execute(f\"DELETE FROM {ORDERS_TABLE} WHERE order_date = %s\", (day,))\n            cur.executemany(\n                f\"INSERT INTO {ORDERS_TABLE} \"\n                \"(order_id, order_date, customer_id, status, total_amount, created_at) \"\n                \"VALUES (%s, %s, %s, %s, %s, %s)\",\n                rows,\n            )\n        conn.commit()\n    except Exception:\n        conn.rollback()\n        raise\n    finally:\n        conn.close()\n\n    return len(rows)\n\n\n@dag(\n    dag_id=\"load_orders\",\n    # Runs at 02:00 UTC for the previous UTC day's data interval.\n    schedule=CronDataIntervalTimetable(\"0 2 * * *\", timezone=\"UTC\"),\n    start_date=datetime(2026, 1, 1),  # fixed, so the DAG has a stable first run\n    catchup=False,  # no automatic historical run; backfill explicitly if needed\n    max_active_runs=1,  # partitions are replaced independently; keep runs serial\n    dagrun_timeout=timedelta(hours=2),\n    default_args=DEFAULT_ARGS,\n    tags=[\"orders\", \"warehouse\"],\n)\ndef load_orders_dag():\n    staged = extract_orders()\n    load_partition(staged)\n\n\nload_orders_dag()\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

@@ -1,0 +1,54 @@
+{
+ "task": "airflow-orders",
+ "arm": "C",
+ "rep": 5,
+ "kind": "orchestration",
+ "check": "py_parses_and_mentions:dags/load_orders.py:airflow",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.013193259999999998,
+ "wall_s": 49.4,
+ "turns": 13,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && git log --oneline -5 && find . -path ./.git -prune -o -type f -print | head -200",
+  "grep -rniE \"orders|airflow|warehouse|base_url|api_key|token\" --exclude-dir=.git . | head -50; ls -la; cat README* 2>/dev/null | head -80",
+  "cat .commonality/work-item.toml; echo ---; cat .commonality.lock; echo ---; cat .claude/settings.json; echo ---; cat .claude/skills/orchestration/references/airflow.md",
+  "command -v commonality; python3 -c \"import airflow,sys;print(airflow.__version__)\" 2>&1 | tail -1; python3 --version; python3 -c \"import requests;print('requests ok')\" 2>&1 | tail -1",
+  "python3 --version && python3 -c \"import airflow; print(airflow.__version__)\"",
+  "python3 -m py_compile dags/load_orders.py && echo COMPILED_OK",
+  "python3 -m py_compile /tmp/evallab-p0h9vzf_/dags/load_orders.py"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Edit",
+  "Edit",
+  "Edit",
+  "Bash",
+  "Bash",
+  "Read"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DAG to `dags/load_orders.py`, but I haven't run it. The shell commands needed approval I couldn't get, so the file is checked only by reading it. Nothing is committed.\n\n**What it does**\n- Runs daily at 00:00 UTC. Each run loads the previous UTC day, `[data_interval_start, data_interval_end)`.\n- Pulls every order in that window from the orders API, following page-number pagination.\n- In one warehouse transaction, deletes that day's existing rows, inserts the fresh ones, and checks the count before committing. A failure rolls back and leaves the old data in place.\n- Because the window comes from the data interval rather than the clock, reruns and backfills of the same day give the same result. `catchup=False` and `max_active_runs=1` are set.\n- Retries 3 times with exponential backoff, plus a per-task timeout and a DAG-level timeout.\n\n**Assumptions to confirm** (the repo has no API spec, warehouse config, or existing DAGs)\n- **API:** `GET /v1/orders` with `created_at_gte`/`created_at_lt`/`page`/`page_size` query params, responses shaped `{\"data\": [...]}`, and bearer auth via the `orders_api` Airflow connection's password.\n- **Fields:** `id`, `customer_id`, `status`, `total`, `currency`, `created_at`, `updated_at`. All mapping is in `_to_row()`, so changing the schema means editing one function.\n- **Warehouse:** a table `raw.orders` reached through the `warehouse` connection, using a DB-API driver with `%s` placeholders (Postgres, Redshift, Snowflake, and similar).\n- **Timezone:** \"previous day\" means UTC. Orders that land after midnight UTC but belong to the previous day in your business timezone would be missed.\n- **Volume:** the whole day is held in memory and must finish within the 30-minute task timeout. Raise it if daily volume is large.\n\n**Still open**\n- Failure alerts are not configured. `email_on_failure` is off, and there is a comment marking where to add a real notification. I left out a placeholder address rather than invent one.\n- Verification still needed: `python -m py_compile` and a DagBag import test (`import_errors == {}`) against an Airflow 3 install. The `CronDataIntervalTimetable` import from `airflow.sdk` comes from the repo's Airflow reference notes, not a version I could check here.",
+ "files": {
+  "dags/load_orders.py": "\"\"\"Load the previous day's orders from the orders REST API into the warehouse.\n\nRuns once a day at 00:00 UTC. Each run loads one data interval, the previous\nUTC day [start, end), and replaces that interval's rows in the warehouse in a\nsingle transaction. Reruns and backfills of the same interval therefore give\nthe same result and never duplicate rows.\n\nConnections and settings this DAG expects:\n  - Airflow connection `orders_api` (HTTP): host is the API base URL; the\n    bearer token, if any, goes in the connection password.\n  - Airflow connection `warehouse` (a SQL connection whose DB-API driver uses\n    `%s` placeholders, such as Postgres, Redshift or Snowflake).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom datetime import datetime, timedelta, timezone\n\nfrom airflow.hooks.base import BaseHook\nfrom airflow.providers.http.hooks.http import HttpHook\nfrom airflow.sdk import DAG, CronDataIntervalTimetable, task\n\nORDERS_CONN_ID = \"orders_api\"\nORDERS_PATH = \"/v1/orders\"\nORDERS_PAGE_SIZE = 500\n\nWAREHOUSE_CONN_ID = \"warehouse\"\nWAREHOUSE_TABLE = \"raw.orders\"\n\nDEFAULT_ARGS = {\n    \"owner\": \"data-platform\",\n    \"retries\": 3,\n    \"retry_delay\": timedelta(minutes=5),\n    \"retry_exponential_backoff\": True,\n    \"max_retry_delay\": timedelta(minutes=30),\n    \"execution_timeout\": timedelta(minutes=30),\n    # Failure alerts: set a real notification here (email or on_failure_callback).\n    \"email_on_failure\": False,\n}\n\n\ndef _fetch_orders(start: datetime, end: datetime) -> list[dict]:\n    \"\"\"Return every order created in [start, end), following pagination.\"\"\"\n    hook = HttpHook(method=\"GET\", http_conn_id=ORDERS_CONN_ID)\n    orders: list[dict] = []\n    page = 1\n    while True:\n        response = hook.run(\n            ORDERS_PATH,\n            data={\n                \"created_at_gte\": start.isoformat(),\n                \"created_at_lt\": end.isoformat(),\n                \"page\": page,\n                \"page_size\": ORDERS_PAGE_SIZE,\n            },\n            headers={\"Accept\": \"application/json\"},\n            extra_options={\"timeout\": 60},\n        )\n        batch = response.json()[\"data\"]\n        orders.extend(batch)\n        if len(batch) < ORDERS_PAGE_SIZE:\n            return orders\n        page += 1\n\n\ndef _to_row(order: dict) -> tuple:\n    \"\"\"Map one API order to the warehouse column order.\n\n    This is the only place that knows the API's field names. Change it if the\n    API's schema differs from what is assumed here.\n    \"\"\"\n    return (\n        order[\"id\"],\n        order[\"customer_id\"],\n        order[\"status\"],\n        order[\"total\"],\n        order[\"currency\"],\n        order[\"created_at\"],\n        order.get(\"updated_at\"),\n    )\n\n\n_COLUMNS = \"order_id, customer_id, status, total, currency, created_at, updated_at\"\n\n\ndef _replace_interval(start: datetime, end: datetime, rows: list[tuple]) -> int:\n    \"\"\"Replace the warehouse rows for [start, end) in one transaction.\n\n    The delete, the insert and a count check run in the same transaction, so a\n    failure leaves the previous contents untouched.\n    \"\"\"\n    conn = BaseHook.get_hook(WAREHOUSE_CONN_ID).get_conn()\n    try:\n        cur = conn.cursor()\n        cur.execute(\n            f\"DELETE FROM {WAREHOUSE_TABLE} WHERE created_at >= %s AND created_at < %s\",\n            (start, end),\n        )\n        if rows:\n            placeholders = \", \".join([\"%s\"] * len(rows[0]))\n            cur.executemany(\n                f\"INSERT INTO {WAREHOUSE_TABLE} ({_COLUMNS}) VALUES ({placeholders})\",\n                rows,\n            )\n        cur.execute(\n            f\"SELECT COUNT(*) FROM {WAREHOUSE_TABLE} WHERE created_at >= %s AND created_at < %s\",\n            (start, end),\n        )\n        loaded = cur.fetchone()[0]\n        if loaded != len(rows):\n            raise RuntimeError(\n                f\"Warehouse has {loaded} rows for [{start}, {end}); expected {len(rows)}\"\n            )\n        conn.commit()\n        return loaded\n    except Exception:\n        conn.rollback()\n        raise\n    finally:\n        conn.close()\n\n\nwith DAG(\n    dag_id=\"load_orders\",\n    description=\"Daily load of the previous UTC day's orders from the orders API\",\n    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),\n    schedule=CronDataIntervalTimetable(\"0 0 * * *\", timezone=\"UTC\"),\n    catchup=False,\n    max_active_runs=1,\n    dagrun_timeout=timedelta(hours=2),\n    default_args=DEFAULT_ARGS,\n    tags=[\"orders\", \"warehouse\"],\n):\n\n    @task\n    def load_orders(data_interval_start: datetime, data_interval_end: datetime) -> int:\n        \"\"\"Extract one interval from the API and replace it in the warehouse.\n\n        Extract and load run in one task on purpose: the rows are not staged\n        between tasks, so the task can run on any worker. A retry repeats the\n        whole interval, which is safe because the replace is idempotent.\n        \"\"\"\n        orders = _fetch_orders(data_interval_start, data_interval_end)\n        rows = [_to_row(order) for order in orders]\n        return _replace_interval(data_interval_start, data_interval_end, rows)\n\n    load_orders()\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

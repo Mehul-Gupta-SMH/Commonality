@@ -1,0 +1,49 @@
+{
+ "task": "dim-customer",
+ "arm": "C",
+ "rep": 3,
+ "kind": "dimension",
+ "check": "sql_contains:dim_customer",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00834505,
+ "wall_s": 23.7,
+ "turns": 10,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && ls -la && find . -path ./.git -prune -o -type f -print | head -100",
+  "cat .claude/skills/data-modeling/references/layers.md .claude/skills/data-modeling/references/facts-and-dimensions.md && echo ---- && cat .commonality/work-item.toml && echo ---- && cat .claude/settin",
+  "which psql postgres pg_ctl 2>/dev/null; ls /usr/lib/postgresql 2>/dev/null; cd /tmp/evallab-nzrkc2pz && git status --short",
+  "(which psql postgres pg_ctl || echo \"no postgres binaries on PATH\"); git status --short",
+  "git status --short && command -v psql",
+  "git status --short"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Skill",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/dim_customer.sql`. I have not run it against a Postgres instance, because I couldn't confirm one is available here, so treat it as unexecuted until it runs once.\n\n**Design choices**\n\n- **Table:** `prod.dim_customer`, a dimension with SCD Type 2 history, which is the skill's default. I chose the `prod` schema and `dim_` prefix because the repo has no existing layer scheme. If your team uses `gold.` or another name, it's a one-line change.\n- **Grain:** one row per `customer_id` per version of its attributes.\n- **Keys:** `customer_key` is an identity surrogate primary key. `customer_id` is kept as the business key.\n- **History:** `effective_from`, `effective_to` (open-ended at `9999-12-31`), and `is_current`.\n- **Constraints:**\n  - `effective_to > effective_from`.\n  - `is_current` must agree with `effective_to`.\n  - An exclusion constraint stops two versions of the same customer from overlapping in time. It needs the `btree_gist` extension, which the file creates.\n  - A partial unique index allows only one current row per customer.\n\n**Things to decide**\n\n- **Column types are guesses.** I used `text` for `customer_id` because I couldn't see the staging table's types. If it's an integer, change it to match.\n- **`effective_from` has no source.** `stg_customers` has no change timestamp, so the load job must set it, for example to the load time. Without that the history can't be built. The loading logic isn't part of this DDL.\n- **Email is personal data.** The layers guidance says to mask or tokenize personal data in staging at the latest. I kept `email` and `name` as requested, and the file header flags the need for restricted read access.\n- **No unknown-member row.** The skill recommends one for facts whose dimension row is missing. There are no fact tables yet, so I left it out.\n\nThe file is untracked and not committed.",
+ "files": {
+  "warehouse/dim_customer.sql": "-- prod.dim_customer: customer dimension, SCD Type 2.\n-- Grain: one row per customer_id per version of its attributes.\n-- Source: staging.stg_customers (customer_id, name, email, country, plan).\n-- Facts join on customer_key (surrogate), picking the version valid at event time:\n--   ON c.customer_id = f.customer_id\n--  AND f.event_at >= c.effective_from AND f.event_at < c.effective_to\n-- Contains personal data (name, email): restrict read access accordingly.\n\nCREATE EXTENSION IF NOT EXISTS btree_gist;\n\nCREATE SCHEMA IF NOT EXISTS prod;\n\nCREATE TABLE IF NOT EXISTS prod.dim_customer (\n    customer_key    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- surrogate key, never reused\n    customer_id     text        NOT NULL,                              -- business key from source\n    name            text,\n    email           text,\n    country         text,\n    plan            text,\n    effective_from  timestamptz NOT NULL,\n    effective_to    timestamptz NOT NULL DEFAULT '9999-12-31 00:00:00+00',  -- open-ended for current row\n    is_current      boolean     NOT NULL DEFAULT true,\n    CONSTRAINT dim_customer_valid_range\n        CHECK (effective_to > effective_from),\n    CONSTRAINT dim_customer_current_flag\n        CHECK (is_current = (effective_to = '9999-12-31 00:00:00+00')),\n    -- No two versions of the same customer may overlap in time.\n    CONSTRAINT dim_customer_no_overlap\n        EXCLUDE USING gist (\n            customer_id WITH =,\n            tstzrange(effective_from, effective_to, '[)') WITH &&\n        )\n);\n\n-- Exactly one current row per business key.\nCREATE UNIQUE INDEX IF NOT EXISTS dim_customer_one_current\n    ON prod.dim_customer (customer_id)\n    WHERE is_current;\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

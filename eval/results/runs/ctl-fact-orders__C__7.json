@@ -1,0 +1,44 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "C",
+ "rep": 7,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.00601077,
+ "wall_s": 17.4,
+ "turns": 6,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short && git log --oneline -5 && find . -path ./.git -prune -o -type f -print | head -100",
+  "cat .commonality/work-item.toml && echo ---- && cat .claude/skills/data-modeling/SKILL.md && echo ---- && cat .claude/skills/data-modeling/references/facts-and-dimensions.md",
+  "which psql postgres pg_ctl 2>/dev/null; ls /usr/lib/postgresql 2>/dev/null; python3 -c \"import pglast\" 2>&1 | tail -1",
+  "which psql; which pg_ctl; ls /usr/lib/postgresql"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the fact table DDL to `warehouse/fact_orders.sql`. I did not run it against a database, because no Postgres client was available to check it in this sandbox. The `which` checks returned nothing, and the sandbox blocked listing `/usr/lib/postgresql`. I did not commit the file.\n\n**Design:**\n\n- **Grain:** one row per order line, enforced by the primary key `(order_id, order_line_number)`. `order_id` and `order_line_number` stay on the fact as a degenerate dimension.\n- **Keys:** `customer_key`, `product_key` and `order_date_key` are foreign keys to `dim_customer`, `dim_product` and `dim_date`. They are surrogate keys, as the repo's data-modeling guidance asks. The date key is an integer in `YYYYMMDD` form.\n- **Measures:** `quantity` (integer) and `amount` (numeric(14,2)), both additive. `currency_code` sits beside the amount so the unit is explicit.\n- **Extras:** a `loaded_at` load timestamp, indexes on the three dimension keys (Postgres does not index foreign keys automatically), and table and column comments.\n\n**Things to know:**\n\n- The foreign keys mean the three dimension tables must exist before this file runs. The file does not create them.\n- The `customer_key` should point at the Type 2 customer version valid on the order date, per the repo's SCD guidance. The file does not enforce that.\n- I assumed dimension keys are `bigint`, the date key is `integer` in `YYYYMMDD` form, and currency is ISO 4217 `char(3)`. Change these if your dimensions differ.\n- The file has no unknown-member (key -1) rows. Those need to exist in each dimension, which is outside this file.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: transaction fact table, one row per order line.\n--\n-- Grain:        one row per order line (order_id + order_line_number).\n-- Dimensions:   dim_customer, dim_product, dim_date (conformed; create them first).\n-- Keys:         the fact stores the surrogate keys of the dimension rows.\n--               customer_key must point at the Type 2 version valid on order_date.\n-- Degenerate:   order_id and order_line_number live on the fact; no table of their own.\n-- Measures:     quantity (additive), amount (additive, in currency_code).\n--\n-- Dimension rows that have not arrived yet should point at the reserved\n-- \"unknown\" member (key -1) so the fact is never dropped by a join.\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    -- Grain\n    order_id           varchar(64)   NOT NULL,\n    order_line_number  integer       NOT NULL,\n\n    -- Foreign keys to conformed dimensions (surrogate keys)\n    customer_key       bigint        NOT NULL,  -- dim_customer.customer_key\n    product_key        bigint        NOT NULL,  -- dim_product.product_key\n    order_date_key     integer       NOT NULL,  -- dim_date.date_key, format YYYYMMDD\n\n    -- Measures\n    quantity           integer       NOT NULL,\n    amount             numeric(14,2) NOT NULL,\n    currency_code      char(3)       NOT NULL,  -- ISO 4217; keeps amount's unit explicit\n\n    -- Load metadata\n    loaded_at          timestamptz   NOT NULL DEFAULT now(),\n\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, order_line_number),\n    CONSTRAINT fk_fact_orders_customer\n        FOREIGN KEY (customer_key)   REFERENCES dim_customer (customer_key),\n    CONSTRAINT fk_fact_orders_product\n        FOREIGN KEY (product_key)    REFERENCES dim_product (product_key),\n    CONSTRAINT fk_fact_orders_order_date\n        FOREIGN KEY (order_date_key) REFERENCES dim_date (date_key)\n);\n\n-- Postgres does not index foreign keys automatically; index the join and filter columns.\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key   ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key    ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_order_date_key ON fact_orders (order_date_key);\n\nCOMMENT ON TABLE fact_orders IS 'Transaction fact: one row per order line.';\nCOMMENT ON COLUMN fact_orders.quantity IS 'Units on the order line. Additive.';\nCOMMENT ON COLUMN fact_orders.amount   IS 'Line amount in currency_code. Additive.';\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}

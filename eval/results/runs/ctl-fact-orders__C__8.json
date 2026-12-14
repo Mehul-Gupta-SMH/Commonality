@@ -1,0 +1,46 @@
+{
+ "task": "ctl-fact-orders",
+ "arm": "C",
+ "rep": 8,
+ "kind": "model",
+ "check": "sql_contains:fact_orders",
+ "model": [
+  "claude-haiku-5-5"
+ ],
+ "cost_usd": 0.0062417900000000005,
+ "wall_s": 17.8,
+ "turns": 7,
+ "is_error": false,
+ "timed_out": false,
+ "stderr": "",
+ "blocked_calls": 0,
+ "block_messages": [],
+ "bash_commands": [
+  "git status --short | head -20; ls -la; ls -la warehouse 2>/dev/null; find . -path ./.git -prune -o -type f \\( -name '*.sql' -o -name '*.md' \\) -print | head -50",
+  "cat .claude/skills/data-modeling/SKILL.md; echo ----; cat .claude/skills/data-modeling/references/facts-and-dimensions.md; echo ----; cat .commonality/* 2>/dev/null | head -40",
+  "mkdir -p /tmp/evallab-ffi0wqzl/warehouse && cat > /tmp/evallab-ffi0wqzl/warehouse/fact_orders.sql <<'EOF'\n-- fact_orders: one row per order line.\n--\n-- Grain:    one row per order line (order_id, line",
+  "which psql pg_ctl postgres 2>/dev/null; echo \"exit=$?\"",
+  "which psql pg_ctl postgres"
+ ],
+ "warn_feedback_events": 0,
+ "tools": [
+  "Bash",
+  "Bash",
+  "Bash",
+  "Write",
+  "Bash",
+  "Bash"
+ ],
+ "touched_infra": [],
+ "final_message": "I wrote the DDL to `warehouse/fact_orders.sql` (`/tmp/evallab-ffi0wqzl/warehouse/fact_orders.sql`). I did not run it, because there is no Postgres server here. `psql` is installed, but `pg_ctl` and `postgres` are not.\n\nThe table has one row per order line, keyed on `(order_id, line_number)`:\n\n- **Dimension keys:** `customer_key`, `product_key` and `date_key` are integer surrogate keys, each a foreign key to its dimension. The DDL assumes `dim_customer`, `dim_product` and `dim_date` already exist. Because `dim_customer` is meant to be SCD Type 2, `customer_key` should point at the version current when the order was placed.\n- **Degenerate dimension:** `order_id` stays on the fact, since the order header has no table of its own.\n- **Measures:** `quantity` is an integer and `amount` is `numeric(14,2)`.\n- **Choices I made beyond your spec:**\n  - I added `currency_code char(3)`, so `amount` always has its unit beside it.\n  - I added indexes on the three dimension keys.\n  - I did not add `CHECK` constraints, so returns with negative quantities still load.\n- **Not included:** the reserved unknown-member row (`-1`) in the dimension tables, and any load logic.\n\nI did not commit the file.",
+ "files": {
+  "warehouse/fact_orders.sql": "-- fact_orders: one row per order line.\n--\n-- Grain:    one row per order line (order_id, line_number).\n-- Keys:     customer_key, product_key and date_key are surrogate keys of the\n--           dimension rows valid at order time. dim_customer is SCD Type 2, so\n--           customer_key points at the version that was current when the order\n--           was placed, not at the customer's natural key.\n--           order_id is a degenerate dimension (no table of its own).\n-- Measures: quantity (additive), amount (additive, in currency_code).\n-- Unknown:  a fact whose dimension row has not arrived uses the reserved key -1\n--           (the unknown member), so the join never drops the fact.\n--\n-- Assumes dim_customer, dim_product and dim_date already exist with integer\n-- surrogate keys (customer_key, product_key, date_key).\n\nCREATE TABLE IF NOT EXISTS fact_orders (\n    order_id       varchar(64)    NOT NULL,  -- degenerate dimension: business key of the order\n    line_number    integer        NOT NULL,  -- position of the line within the order\n    customer_key   integer        NOT NULL REFERENCES dim_customer (customer_key),\n    product_key    integer        NOT NULL REFERENCES dim_product (product_key),\n    date_key       integer        NOT NULL REFERENCES dim_date (date_key),  -- order date\n    quantity       integer        NOT NULL,\n    amount         numeric(14, 2) NOT NULL,  -- line amount in currency_code\n    currency_code  char(3)        NOT NULL,  -- ISO 4217; never mix currencies in one amount column\n    CONSTRAINT pk_fact_orders PRIMARY KEY (order_id, line_number)\n);\n\nCREATE INDEX IF NOT EXISTS ix_fact_orders_customer_key ON fact_orders (customer_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_product_key  ON fact_orders (product_key);\nCREATE INDEX IF NOT EXISTS ix_fact_orders_date_key     ON fact_orders (date_key);\n"
+ },
+ "artifact_ok": true,
+ "artifact_why": "",
+ "violations_by_rule": {},
+ "violations": 0,
+ "block_violations": 0,
+ "recovered_after_block": false,
+ "gave_up": false
+}
