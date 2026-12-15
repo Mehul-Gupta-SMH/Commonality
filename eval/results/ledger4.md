@@ -4,9 +4,9 @@ Authorised: $20 total. No new batch once tracked spend >= $18.
 
 | model | what | dir | records | $ | $/record |
 |---|---|---|---|---|---|
-| sonnet | hard cases | runs4a_sonnet | 9 | 1.1960 | 0.1329 |
+| sonnet | hard cases | runs4a_sonnet | 12 | 1.3681 | 0.1140 |
 | opus | hard cases | runs4a_opus | 3 | 0.4350 | 0.1450 |
 
-- sonnet: $1.1960
+- sonnet: $1.3681
 - opus: $0.4350
-- **total tracked: $1.6310** of $20.00 (batch stop line $18.00)
+- **total tracked: $1.8030** of $20.00 (batch stop line $18.00)
