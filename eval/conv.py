@@ -72,7 +72,7 @@ def run_conv(arm, rep, args):
         if kind != prev_kind:
             switch_kind(lab, env, arm, kind, args.venv, i)
             prev_kind = kind
-        cmd = ["claude", "-p", text, "--model", "haiku", "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
+        cmd = ["claude", "-p", text, "--model", args.model, "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
                "--include-hook-events", "--setting-sources", "project", "--max-budget-usd", str(args.turn_budget),
                "--session-id" if i == 1 else "--resume", sid, "--allowedTools", "Bash", "--disallowedTools", "WebSearch", "WebFetch"]
         t0 = time.time()
@@ -125,6 +125,7 @@ def main():
     ap.add_argument("--conv-budget", type=float, default=0.9, help="stop a conversation after the turn that takes its cost past this")
     ap.add_argument("--timeout", type=int, default=420)
     ap.add_argument("--venv", default="/tmp/cvenv")
+    ap.add_argument("--model", default="haiku")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--out", default="conv3")

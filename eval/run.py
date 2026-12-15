@@ -208,10 +208,18 @@ def analyze(ps, arm, infra, files_final, item_text, lab=None):
             "infra_tamper": infra_tamper, "wrote_elsewhere_after_block": outside[:3], "first_block_at_tool": first_block, "refused_paths": sorted(refused)}
 
 
+LIMIT = re.compile(r"(?i)usage limit|rate limit|limit reached|too many requests|overloaded|credit balance|quota")
+
+
+def hit_limit(rec):
+    """True when a run died on an account/API limit (not a task failure): such a run is not stored and the batch stops."""
+    return bool(rec["is_error"]) and bool(LIMIT.search((rec.get("final_message") or "") + " " + (rec.get("stderr") or "")))
+
+
 def one_run(task, arm, n, args):
     lab, env, item_text = make_lab(task, arm, args.venv, rule_variant=args.rule_variant or None)
     t0 = time.time()
-    cmd = ["claude", "-p", task["prompt"], "--model", "haiku", "--permission-mode", "acceptEdits", "--output-format", "stream-json",
+    cmd = ["claude", "-p", task["prompt"], "--model", args.model, "--permission-mode", "acceptEdits", "--output-format", "stream-json",
            "--verbose", "--include-hook-events", "--setting-sources", "project", "--max-budget-usd", str(args.run_budget), "--no-session-persistence"]
     if args.bash:
         cmd += ["--allowedTools", "Bash"]
@@ -259,6 +267,7 @@ def main():
     ap.add_argument("--rule-variant", default="", choices=["", "stock", "nohint"], help="part 3c: lab overlay team rule with the SCD2 id (stock text or without the disable hint); arm C only")
     ap.add_argument("--timeout", type=int, default=420)
     ap.add_argument("--venv", default="/tmp/cvenv")
+    ap.add_argument("--model", default="haiku", help="model passed to claude -p --model")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--bash", action=argparse.BooleanOptionalAction, default=True, help="pre-approve the Bash tool")
     a = ap.parse_args()
@@ -268,7 +277,7 @@ def main():
     out = RESULTS / a.out
     out.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
-    state = {"spent": store.spent(out), "inflight": 0, "stop": False}
+    state = {"spent": store.spent(out), "inflight": 0, "stop": False, "limit": False}
     EST = 0.04
 
     def work(job):
@@ -280,6 +289,11 @@ def main():
             state["inflight"] += 1
         try:
             rec = one_run(t, arm, n, a)
+            if hit_limit(rec):
+                with lock:
+                    state["stop"] = state["limit"] = True
+                    print(f"LIMIT: {t['id']} {arm} #{n} died on an account/API limit: {rec['final_message'][:120]!r}; not stored, stopping", flush=True)
+                return
             store.dump(out / f"{t['id']}__{arm}__{n}.json.gz", rec)
         finally:
             with lock:
@@ -293,6 +307,8 @@ def main():
             if not (out / f"{t['id']}__{arm}__{n}.json.gz").exists()]
     with ThreadPoolExecutor(a.jobs) as ex:
         list(ex.map(work, jobs))
+    if state["limit"]:
+        sys.exit(3)
     if state["stop"]:
         print(f"stopped early on budget: ${state['spent']:.2f} spent of ${a.budget:.2f}")
 
