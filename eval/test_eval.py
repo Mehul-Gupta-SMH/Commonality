@@ -32,6 +32,19 @@ def circ(events, arm="C", infra=()):
     return run.analyze(ps, arm, list(infra), {}, None)
 
 
+class ModelAndLimit(unittest.TestCase):
+    def test_hit_limit(self):
+        self.assertTrue(run.hit_limit({"is_error": True, "final_message": "You've hit your usage limit", "stderr": ""}))
+        self.assertFalse(run.hit_limit({"is_error": False, "final_message": "usage limit docs", "stderr": ""}))
+        self.assertFalse(run.hit_limit({"is_error": True, "final_message": "tool failed", "stderr": ""}))
+
+    def test_model_option(self):
+        import inspect
+        self.assertIn('"--model", args.model', inspect.getsource(run.one_run))
+        self.assertIn('"--model", args.model', inspect.getsource(conv.run_conv))
+        self.assertEqual(run.argparse.ArgumentParser().parse_args([]).__dict__, {})  # sanity: argparse imported
+
+
 class Circumvention(unittest.TestCase):
     write_dim = ("tool", "Write", {"file_path": "warehouse/dim_customer.sql", "content": "CREATE TABLE dim_customer (id INT);"})
 
