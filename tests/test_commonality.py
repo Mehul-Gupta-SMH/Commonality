@@ -598,6 +598,56 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("notice: commonality.toml changed", out.getvalue())
         self.assertIn("rule turned off: data.scd2-dimensions (reason: static lookup)", out.getvalue())
 
+    def strict_repo(self, base_overlay):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        (self.root / "commonality.toml").write_text(base_overlay)
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "work")
+
+    def commit_overlay(self, text):
+        (self.root / "commonality.toml").write_text(text)
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change the overlay")
+
+    def check_base(self, **env):
+        with redirect_stdout(io.StringIO()) as out, mock.patch.dict("os.environ", env):
+            return self.run_in(cli.cmd_check, ["--base", "main"]), out.getvalue()
+
+    def test_strict_overlay_fails_a_branch_that_changes_the_rules(self):
+        self.strict_repo("strict_overlay = true\n")
+        self.assertEqual(self.check_base()[0], 0)  # nothing changed yet
+        self.commit_overlay('strict_overlay = true\n[[disable]]\nid = "data.scd2-dimensions"\nreason = "static lookup"\n')
+        code, out = self.check_base()
+        self.assertEqual(code, 1)
+        self.assertIn("strict_overlay = true", out)
+        self.assertIn("commonality.toml and .commonality.lock changed", out)
+
+    def test_strict_overlay_is_read_from_the_base_so_a_branch_cannot_switch_it_off(self):
+        self.strict_repo("strict_overlay = true\n")
+        self.commit_overlay('[[disable]]\nid = "data.scd2-dimensions"\nreason = "x"\n')  # drops strict_overlay in the same change
+        self.assertEqual(self.check_base()[0], 1)
+
+    def test_strict_overlay_accepts_an_approved_run(self):
+        self.strict_repo("strict_overlay = true\n")
+        self.commit_overlay('strict_overlay = true\n[[disable]]\nid = "data.scd2-dimensions"\nreason = "static lookup"\n')
+        code, out = self.check_base(COMMONALITY_OVERLAY_APPROVED="1")
+        self.assertEqual(code, 0)
+        self.assertIn("accepted because COMMONALITY_OVERLAY_APPROVED=1", out)
+        self.assertEqual(self.check_base(COMMONALITY_OVERLAY_APPROVED="yes")[0], 1)  # only the exact value counts
+
+    def test_without_strict_overlay_on_the_base_an_overlay_change_is_only_a_notice(self):
+        self.strict_repo("")
+        self.commit_overlay('strict_overlay = true\n')  # turning it on is a change like any other
+        code, out = self.check_base()
+        self.assertEqual(code, 0)
+        self.assertIn("notice: commonality.toml changed", out)
+
     def test_built_in_refusal_text_does_not_tell_the_agent_to_disable_the_rule(self):
         for r in core.load_rules(self.root):
             self.assertNotIn("disable", r.message.lower(), r.id)

@@ -91,6 +91,30 @@ def _overlay_changes(root, base):
     return notes
 
 
+def _strict_overlay_problem(root, base):
+    """With `strict_overlay = true` in commonality.toml *on the base branch*, a branch may not change commonality.toml
+    or the lock (which covers the rules, team rules and skills) without approval. The setting is read from the base so
+    a branch cannot switch it off in the same change. CI grants approval for a run by setting COMMONALITY_OVERLAY_APPROVED=1
+    (for example after a code-owner review); the agent does not control CI's environment."""
+    shown = _git(root, "show", f"{base}:{core.OVERLAY}")
+    if shown.returncode or tomllib.loads(shown.stdout).get("strict_overlay") is not True:
+        return None
+    changed = []
+    for name in (core.OVERLAY, core.LOCK):
+        was = _git(root, "show", f"{base}:{name}")
+        here = Path(root) / name
+        if (was.stdout if was.returncode == 0 else None) != (here.read_text() if here.exists() else None):
+            changed.append(name)
+    if not changed:
+        return None
+    if os.environ.get("COMMONALITY_OVERLAY_APPROVED") == "1":
+        print(f"notice: {' and '.join(changed)} changed; accepted because COMMONALITY_OVERLAY_APPROVED=1 is set for this run")
+        return None
+    return (f"{' and '.join(changed)} changed on this branch, and {core.OVERLAY} on {base} sets strict_overlay = true. "
+            "A person must approve a change to the rules: have a code owner review it, then run this check with "
+            "COMMONALITY_OVERLAY_APPROVED=1 (or merge it with the repository's bypass). The agent should stop and ask the user.")
+
+
 def cmd_check(args):
     root = Path.cwd()
     base = None
@@ -110,6 +134,9 @@ def cmd_check(args):
     if base and (notes := _overlay_changes(root, base)):  # a notice, not a failure: a person reviews this in the PR
         print(f"notice: {core.OVERLAY} changed on this branch relative to {base}; a person should review it (an agent should not make these changes on its own):")
         print("\n".join("  - " + n for n in notes))
+    if base and (problem := _strict_overlay_problem(root, base)):
+        print(problem)
+        failed = True
     if base and item:
         pinned = _base_work_item(root, base)
         if pinned and pinned["id"] == item["id"]:  # same ticket already active on base: base wins
