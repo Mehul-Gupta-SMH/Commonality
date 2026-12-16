@@ -298,13 +298,14 @@ A rule is turned off with a `[[disable]]` entry (and a reason) in `commonality.t
 
 ### A file that already violates a rule
 
-An edit is refused for the `block` violations it **adds**, not for ones the file already had. The pre-edit hook counts each blocking rule's findings in the file before and after the edit; if a rule was already violated and has no more findings afterwards, the edit goes through, and the post-edit check passes the violation on to the agent as context ("already in the file before this edit") instead of exiting 2. `commonality check` in CI still fails while the violation is in the file, so the merge is still refused.
+An edit, or a shell command, is refused for the `block` violations it **adds**, not for ones the file already had. The pre-edit hook counts each blocking rule's findings in the file before and after the edit; if a rule was already violated and has no more findings afterwards, the edit goes through, and the post-edit check passes the violation on to the agent as context ("already in the file before this edit") instead of exiting 2. `commonality check` in CI still fails while the violation is in the file, so the merge is still refused.
+
+The shell hook (`Bash`) follows the same rule. It compares each changed file with what it violated before the command: the saved state for a file that was already changed, or the last commit for a clean one. A command that touches a violating file without adding a violation is not refused, and the agent gets the same "already in the file" context. A new file has no "before", so all its violations count. Outside a git repository the shell hook does nothing, as before.
 
 What this cannot do:
 
 - It compares counts per rule, not statements. A rule that reports once per file (`data.scd2-dimensions` is one) will not refuse a second violation of the same rule added to a file that already violates it. CI still catches it.
 - An edit that touches the violating statement but leaves it violating is allowed, for the same reason.
-- Shell commands are not covered. The shell hook (`Bash`) still holds every file a command changed to the rules, so `sed -i` on a file that already violates a rule is refused after it runs, while the same change through `Edit` is not.
 - The "before" is kept in the git directory. Outside a git repository the whole file is held to the rules, as before.
 - A `Write` that replaces a file is compared with the file it replaces; a new file has no "before", so all its violations count.
 

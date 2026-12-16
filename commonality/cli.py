@@ -293,7 +293,21 @@ def _bash_hook(payload, cwd):
     root = _find_root(cwd)  # where the lock, rules and work item live; git paths below are relative to `top`
     snap = gitdir / "commonality-bash-snapshot.json"
     if payload.get("hook_event_name") == "PreToolUse":
-        snap.write_text(json.dumps(now))  # never blocks: the agent must be able to run `commonality init`
+        # never blocks: the agent must be able to run `commonality init`. Also keep what each already-changed file violates,
+        # so the post-hook can tell a violation the command added from one the file already had.
+        counts = {}
+        try:
+            rules, item = core.load_rules(root), core.load_work_item(root)
+            for q in now["files"]:
+                rel = _rel(root, Path(top) / q)
+                if _scoped(rel):
+                    try:
+                        counts[q] = _counts(core.check_text(rules, rel, (Path(top) / q).read_text(), item and item["kind"]))
+                    except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                        pass
+        except ValueError:
+            counts = {}  # a broken overlay: the post-hook holds the whole file to the rules, as before
+        snap.write_text(json.dumps({**now, "counts": counts}))
         return 0
     try:
         before = json.loads(snap.read_text())
@@ -303,19 +317,33 @@ def _bash_hook(payload, cwd):
     changed = {p for p, h in now["files"].items() if before["files"].get(p) != h}
     if before["head"] and now["head"] != before["head"]:  # the command committed: its files are clean now
         changed |= set(_git(top, "diff", "--name-only", before["head"], now["head"]).stdout.split("\n")) - {""}
-    changed = sorted(_rel(root, Path(top) / p) for p in changed)
-    changed = [p for p in changed if _scoped(p)]
+    toprel = {_rel(root, Path(top) / p): p for p in changed}
+    changed = [p for p in sorted(toprel) if _scoped(p)]
     item = core.load_work_item(root)
+    rules = core.load_rules(root)
+    kind = item and item["kind"]
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
-    found = list(_violations(root, core.load_rules(root), changed, item and item["kind"]))
-    blocking = lines + [_fmt(*v) for v in found if v[1].severity == "block"]
+    found = list(_violations(root, rules, changed, kind))
+    old = set()  # (file, rule id) the file already violated before the command, and not by more findings now
+    for p in changed:
+        q = toprel[p]
+        if q in before["files"]:  # already changed before the command: its violations were recorded by the pre-hook
+            prior = (before.get("counts") or {}).get(q)
+        elif before["head"] and (was := _git(top, "show", f"{before['head']}:{q}")).returncode == 0:
+            prior = _counts(core.check_text(rules, p, was.stdout, kind))  # unchanged since the last commit
+        else:
+            prior = {}  # a new file has no "before": all its violations count
+        if prior is not None:
+            old |= {(p, rid) for rid in _preexisting(prior, _counts((r, d) for f, r, d in found if f == p))}
+    blocking = lines + [_fmt(*v) for v in found if v[1].severity == "block" and (v[0], v[1].id) not in old]
     if blocking:
         print("A shell command changed files that break the active rules or work item. "
               "They are already written; fix them:\n" + "\n".join(blocking), file=sys.stderr)
         return 2
     if found:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                  "additionalContext": "\n".join(_fmt(*v) for v in found)}}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(
+            _fmt(*v) + (" [already in the file before this command; not blocked here, CI still fails on it]" if (v[0], v[1].id) in old else "")
+            for v in found)}}))
     return 0
 
 
