@@ -12,3 +12,15 @@ Authorised: $20 total. No new batch once tracked spend >= $18.
 - sonnet: $7.7113
 - opus: $10.6343
 - **total tracked: $18.3456** of $20.00 (batch stop line $18.00)
+
+## Part 5 (added)
+
+Authorised: $30 total for part 5.
+
+| model | what | dir | $ |
+|---|---|---|---|
+| haiku | hook-arm rerun, 10 hard tasks x C, D x 10 reps | runs5a_haiku | 1.79 |
+| sonnet | conversations B, C, D (capped) | conv5_sonnet | 8.20 |
+| opus | conversations B, C, D (capped, turn 8) | conv5_opus | 19.68 |
+
+- **total part 5: $29.67** of $30.00.
