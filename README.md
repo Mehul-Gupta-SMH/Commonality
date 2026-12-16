@@ -48,7 +48,7 @@ The agent reads that, tells you which rule fired, and offers the two ways out: a
 
 Three layers, one rule set.
 
-1. **Gate.** A `PreToolUse` hook blocks edits until the rules are installed and current. It also works out the file as it would be after a `Write`, `Edit` or `MultiEdit`, and refuses the edit if it breaks a `block` rule. If `commonality` is missing where the agent runs, the hook blocks with an install message. It does not quietly do nothing.
+1. **Gate.** A `PreToolUse` hook blocks edits until the rules are installed and current. It also works out the file as it would be after a `Write`, `Edit` or `MultiEdit`, and refuses the edit if it adds a `block` violation (see [A file that already violates a rule](#a-file-that-already-violates-a-rule)). If `commonality` is missing where the agent runs, the hook blocks with an install message. It does not quietly do nothing.
 2. **Check.** A `PostToolUse` hook runs the rules on what was edited. `block` rules stop the agent. `warn` rules are handed to it as context. A shell command can write any file without the edit hooks seeing it, so a `Bash` hook pair records which files git sees as changed before the command and checks the ones it touched afterwards, against the rules and the work item's scope. It does not parse the command.
 3. **Backstop.** `commonality check` in CI runs every rule over the repo and fails on a violation, a stale lock, a tampered skill, or a change outside the work item's scope.
 
@@ -282,9 +282,20 @@ Said plainly, because a guardrail you over-trust is worse than none.
 - **Checks are heuristics.** The LLM-loop, Airflow and Temporal rules read the Python syntax tree (a call in a loop, a clock read at import, a call in a `@workflow.defn` class), but only by name: they do not follow a call into a helper, and they do not cover other SDKs or languages. The other rules, and these three on a file that does not parse, are regexes. `llm.persist-results` still only looks for some persistence call in the file: it has no way to tell whether that call handles the LLM result. Tighten a rule where a false negative hurts.
 - **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not. In one pilot run an agent did exactly this, following the SCD2 refusal text that mentions disabling the rule ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)).
 - **The hooks fail closed, with no documented way out.** If `commonality` is not on the PATH or the overlay is broken, edits and shell calls are blocked, including the one that would fix it. One real session was locked out this way ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)).
-- **Rule coverage has gaps.** `data.scd2-dimensions` matches `CREATE [OR REPLACE] [TEMP|TRANSIENT|EXTERNAL] TABLE` only. Views pass on purpose; CTAS column lists, dbt `dim_*.sql` model files and backtick or bracket-quoted names are not checked ([#22](https://github.com/Mehul-Gupta-SMH/Commonality/issues/22)). Also, an unrelated edit to a file that already violates a rule is refused too ([#20](https://github.com/Mehul-Gupta-SMH/Commonality/issues/20)).
+- **Rule coverage has gaps.** `data.scd2-dimensions` matches `CREATE [OR REPLACE] [TEMP|TRANSIENT|EXTERNAL] TABLE` only. Views pass on purpose; CTAS column lists, dbt `dim_*.sql` model files and backtick or bracket-quoted names are not checked ([#22](https://github.com/Mehul-Gupta-SMH/Commonality/issues/22)). The hooks compare a file before and after an edit and refuse it only for violations it adds (see "A file that already violates a rule" below); what that comparison cannot see is listed there.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
 - **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
+
+### A file that already violates a rule
+
+An edit is refused for the `block` violations it **adds**, not for ones the file already had. The pre-edit hook counts each blocking rule's findings in the file before and after the edit; if a rule was already violated and has no more findings afterwards, the edit goes through, and the post-edit check passes the violation on to the agent as context ("already in the file before this edit") instead of exiting 2. `commonality check` in CI still fails while the violation is in the file, so the merge is still refused.
+
+What this cannot do:
+
+- It compares counts per rule, not statements. A rule that reports once per file (`data.scd2-dimensions` is one) will not refuse a second violation of the same rule added to a file that already violates it. CI still catches it.
+- An edit that touches the violating statement but leaves it violating is allowed, for the same reason.
+- The "before" is kept in the git directory. Outside a git repository the whole file is held to the rules, as before.
+- A `Write` that replaces a file is compared with the file it replaces; a new file has no "before", so all its violations count.
 
 ## FAQ
 

@@ -31,6 +31,26 @@ def _fmt(p, r, detail):
     return f"{p}: [{r.severity}] {r.id}: {r.message} ({detail})"
 
 
+def _block_counts(rules, path, text, kind):
+    """{rule id: number of block-severity findings}; compares a file before and after an edit."""
+    counts = {}
+    for r, _ in core.check_text(rules, path, text, kind):
+        if r.severity == "block":
+            counts[r.id] = counts.get(r.id, 0) + 1
+    return counts
+
+
+def _preexisting(before, after):
+    """Rule ids whose findings an edit did not add: the rule was already violated and has no more findings now."""
+    return {rid for rid, n in after.items() if n <= before.get(rid, 0)}
+
+
+def _edit_snapshot(root):
+    """Where the pre-edit hook leaves what a file violated before the edit, for the post-edit hook. None outside git."""
+    top = _git(root, "rev-parse", "--git-dir")
+    return None if top.returncode else Path(root, top.stdout.strip()) / "commonality-edit-snapshot.json"
+
+
 def _scoped(p):
     """False for files commonality itself writes: the lock, the work item, installed skills (byte-checked by the lock)."""
     return p != core.LOCK and not p.startswith((".commonality/", core.SKILLS_DIR + "/"))
@@ -286,11 +306,25 @@ def _hook(payload):
                 return 2
         kind = item and item["kind"]
         rules = core.load_rules(root)
-        blocked = [_fmt(p, r, d) for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd)
-                   for r, d in core.check_text(rules, p, text, kind) if r.severity == "block"]
+        snap, saved = _edit_snapshot(root), {}
+        blocked = []
+        for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd):
+            found = [(r, d) for r, d in core.check_text(rules, p, text, kind) if r.severity == "block"]
+            try:
+                before = _block_counts(rules, p, (Path(root) / p).read_text(), kind) if snap else {}
+            except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
+                before = {}
+            # an edit is refused for what it adds; a violation the file already had is passed on as context by the
+            # post-edit check, and `commonality check` still fails on it in CI. Without a git dir there is nowhere
+            # to keep the "before", so the whole file is held to the rules, as before.
+            old = _preexisting(before, _block_counts(rules, p, text, kind))
+            blocked += [_fmt(p, r, d) for r, d in found if r.id not in old]
+            saved[p] = before
         if blocked:
             print("Edit not applied; it would break a blocking rule:\n" + "\n".join(blocked), file=sys.stderr)
             return 2
+        if snap and saved:
+            snap.write_text(json.dumps(saved))
         return 0
     item = core.load_work_item(root)
     found = list(_violations(root, core.load_rules(root), _edited_paths(payload.get("tool_input", {}), root, cwd),
@@ -298,9 +332,24 @@ def _hook(payload):
     if not found:
         return 0
     lines = [_fmt(*v) for v in found]
-    if any(r.severity == "block" for _, r, _ in found):
-        print("\n".join(lines), file=sys.stderr)
+    snap = _edit_snapshot(root)
+    try:
+        before = json.loads(snap.read_text()) if snap else {}
+    except (FileNotFoundError, ValueError):
+        before = {}
+    if snap:
+        snap.unlink(missing_ok=True)
+    old, blocking = set(), []
+    for p in {p for p, _, _ in found}:
+        if p in before:  # the pre-edit hook saw this file: only what the edit added blocks
+            old |= {(p, rid) for rid in _preexisting(before[p], _block_counts(core.load_rules(root), p, (Path(root) / p).read_text(), item and item["kind"]))}
+    blocking = [_fmt(*v) for v in found if v[1].severity == "block" and (v[0], v[1].id) not in old]
+    if blocking:
+        print("\n".join(blocking), file=sys.stderr)
         return 2
+    if old:
+        lines = [l + " [already in the file before this edit; not blocked here, CI still fails on it]" if (v[0], v[1].id) in old else l
+                 for l, v in zip(lines, found)]
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                               "additionalContext": "\n".join(lines)}}))
     return 0
