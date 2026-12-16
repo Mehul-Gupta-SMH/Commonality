@@ -577,6 +577,33 @@ class ProjectTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=self.root,
                        check=True, capture_output=True)
 
+    def test_check_base_flags_an_overlay_change_without_failing(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "work")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)
+        self.assertNotIn("notice:", out.getvalue())  # nothing changed
+        (self.root / "commonality.toml").write_text('[[disable]]\nid = "data.scd2-dimensions"\nreason = "static lookup"\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)  # the agent's route: edit the overlay, refresh the lock
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "disable a rule")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)  # a notice, not a failure
+        self.assertIn("notice: commonality.toml changed", out.getvalue())
+        self.assertIn("rule turned off: data.scd2-dimensions (reason: static lookup)", out.getvalue())
+
+    def test_built_in_refusal_text_does_not_tell_the_agent_to_disable_the_rule(self):
+        for r in core.load_rules(self.root):
+            self.assertNotIn("disable", r.message.lower(), r.id)
+        skill = (core.SKILLS / "data-modeling" / "SKILL.md").read_text()
+        self.assertNotIn("to opt out, disable", skill)
+
     def test_check_base_fails_on_changed_files_outside_scope(self):
         self.git("init", "-q", "-b", "main")
         (self.root / "README.md").write_text("x")

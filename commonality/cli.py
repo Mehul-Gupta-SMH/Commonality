@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from . import core
@@ -74,6 +75,22 @@ def _base_work_item(root, base):
         return None
 
 
+def _overlay_changes(root, base):
+    """What this branch changed in commonality.toml relative to `base`: a rule or skill turned off, or another setting."""
+    now = tomllib.loads((Path(root) / core.OVERLAY).read_text()) if (Path(root) / core.OVERLAY).exists() else {}
+    shown = _git(root, "show", f"{base}:{core.OVERLAY}")
+    old = tomllib.loads(shown.stdout) if shown.returncode == 0 else {}
+    notes = []
+    for key, what in (("disable", "rule"), ("disable_skill", "skill")):
+        was = {d["id"] for d in old.get(key, [])}
+        for d in now.get(key, []):
+            if d["id"] not in was:
+                notes.append(f"{what} turned off: {d['id']} (reason: {d.get('reason') or 'none given'})")
+        notes += [f"{what} turned back on: {i}" for i in sorted(was - {d["id"] for d in now.get(key, [])})]
+    notes += [f"setting changed: {k}" for k in sorted(set(old) | set(now)) if k not in ("disable", "disable_skill") and old.get(k) != now.get(k)]
+    return notes
+
+
 def cmd_check(args):
     root = Path.cwd()
     base = None
@@ -90,6 +107,9 @@ def cmd_check(args):
         print(problem)
         failed = True
     item = core.load_work_item(root)
+    if base and (notes := _overlay_changes(root, base)):  # a notice, not a failure: a person reviews this in the PR
+        print(f"notice: {core.OVERLAY} changed on this branch relative to {base}; a person should review it (an agent should not make these changes on its own):")
+        print("\n".join("  - " + n for n in notes))
     if base and item:
         pinned = _base_work_item(root, base)
         if pinned and pinned["id"] == item["id"]:  # same ticket already active on base: base wins

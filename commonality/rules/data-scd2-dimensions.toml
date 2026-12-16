@@ -1,7 +1,7 @@
 id = "data.scd2-dimensions"
 severity = "block"
 applies_to = ["*.sql"]
-message = "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason."
+message = "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current. If history is not wanted, stop and ask the user: turning this rule off is a decision for a person, not for the agent."
 # Only files that create a dim_* table are checked: CREATE [OR REPLACE] [TEMP|TEMPORARY|TRANSIENT|EXTERNAL] TABLE [IF NOT EXISTS].
 # Views are deliberately not matched: their columns come from a query, and the history columns belong on the table underneath.
 when = '(?is)create\s+(?:or\s+replace\s+)?(?:(?:temp|temporary|transient|external)\s+)?table\s+(?:if\s+not\s+exists\s+)?[\w."]*dim_'

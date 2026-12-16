@@ -38,11 +38,12 @@ You ask an agent for a customer dimension.
 ```
 Edit not applied; it would break a blocking rule:
 customer.sql: [block] data.scd2-dimensions: Dimension tables default to SCD Type 2:
-add effective_from, effective_to and is_current, or disable this rule in
-commonality.toml with a reason. (3 of 3 required patterns missing)
+add effective_from, effective_to and is_current. If history is not wanted, stop and
+ask the user: turning this rule off is a decision for a person, not for the agent.
+(3 of 3 required patterns missing)
 ```
 
-The agent reads that, tells you which rule fired, and offers the two ways out: add the columns, or disable the rule with a written reason. It does neither on its own. (From a live Claude Code session. See [Limits](#limits) for what that session also showed.)
+The agent reads that, tells you which rule fired and stops to ask. The recording above was made with the earlier message, which also said "or disable this rule in commonality.toml with a reason"; the agent took that route on its own in some runs, so the built-in message no longer offers it (see [Limits](#limits) and [Who may turn a rule off](#who-may-turn-a-rule-off)).
 
 ## How it works
 
@@ -280,11 +281,19 @@ Said plainly, because a guardrail you over-trust is worse than none.
 - **Database and other external side effects of shell commands are invisible to it.** The post-run check diffs repo files. `psql -c "CREATE TABLE dim_x ..."`, a migration run or a cloud CLI call changes nothing in the repo, so no rule sees it. See [#16](https://github.com/Mehul-Gupta-SMH/Commonality/issues/16).
 - **The post-edit check cannot undo a write.** The pre-edit check stops `Write`, `Edit` and `MultiEdit` before they land. Other paths (shell commands, an edit whose old text cannot be matched) are checked only after.
 - **Checks are heuristics.** The LLM-loop, Airflow and Temporal rules read the Python syntax tree (a call in a loop, a clock read at import, a call in a `@workflow.defn` class), but only by name: they do not follow a call into a helper, and they do not cover other SDKs or languages. The other rules, and these three on a file that does not parse, are regexes. `llm.persist-results` still only looks for some persistence call in the file: it has no way to tell whether that call handles the LLM result. Tighten a rule where a false negative hurts.
-- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point. Scope is pinned to the base branch; the rule set is not. In one pilot run an agent did exactly this, following the SCD2 refusal text that mentions disabling the rule ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)).
+- **The agent can edit the overlay.** Changing `commonality.toml` makes the lock stale, but the agent can rerun `commonality init`. The diff in the pull request is the review point, and `commonality check --base` now prints a notice when a branch turns a rule off (see [Who may turn a rule off](#who-may-turn-a-rule-off)); it does not fail the build. Scope is pinned to the base branch; the rule set is not. Agents did exactly this in the eval, following the earlier SCD2 refusal text that mentioned disabling the rule: 6 of 20 runs with that text, 1 of 20 without it (small n). Sonnet did it in 4 of 90 hook-arm runs and once in a conversation, with the reason stated to the user; the check above is what would surface it ([#17](https://github.com/Mehul-Gupta-SMH/Commonality/issues/17)).
 - **The hooks fail closed, with no documented way out.** If `commonality` is not on the PATH or the overlay is broken, edits and shell calls are blocked, including the one that would fix it. One real session was locked out this way ([#18](https://github.com/Mehul-Gupta-SMH/Commonality/issues/18)).
 - **Rule coverage has gaps.** `data.scd2-dimensions` matches `CREATE [OR REPLACE] [TEMP|TRANSIENT|EXTERNAL] TABLE` only. Views pass on purpose; CTAS column lists, dbt `dim_*.sql` model files and backtick or bracket-quoted names are not checked ([#22](https://github.com/Mehul-Gupta-SMH/Commonality/issues/22)). The hooks compare a file before and after an edit and refuse it only for violations it adds (see "A file that already violates a rule" below); what that comparison cannot see is listed there.
 - **A new ticket id is not pinned.** A branch can activate a new work item with a wide scope. The pin protects a ticket already active on the base branch.
 - **Claude Code only.** The core (rules, work items, skills, the lock) knows nothing about any agent, but the hooks, the settings file and the skills folder are Claude Code's. Other agents are not supported. It has been tested live in short sessions with a small model.
+
+### Who may turn a rule off
+
+A rule is turned off with a `[[disable]]` entry (and a reason) in `commonality.toml`. That is a person's decision, and nothing in the hooks can enforce that: an agent that can edit files and run `commonality init` can write the entry itself. The built-in refusal text and the `data-modeling` skill tell the agent to stop and ask instead, which reduced it in the eval (see [docs/eval-charts.md](docs/eval-charts.md)) but does not prevent it. The review is the gate:
+
+- `commonality check --base <ref>` prints a `notice:` when the branch adds or removes a `[[disable]]` or `[[disable_skill]]` entry, or changes another overlay setting, relative to the base branch. It does not fail the build, so the notice is easy to miss: make a person look at it.
+- Put `commonality.toml` and `.commonality.lock` under CODEOWNERS and require a code-owner review in branch protection, so a change to them cannot merge without someone who owns the rules.
+- To turn a rule off yourself: add the `[[disable]]` entry with a reason, run `commonality init` to refresh the lock, and commit both in a pull request a code owner approves.
 
 ### A file that already violates a rule
 

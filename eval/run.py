@@ -59,17 +59,16 @@ def skill_names(venv):
 
 
 ALL_KINDS = ["model", "dimension", "schema-change", "backfill", "pipeline", "llm-pipeline", "orchestration"]
+# the built-in message as it was in parts 3 and 4 (the built-in rule no longer suggests disabling); the 3c "stock" variant uses it
+STOCK_SCD2_MESSAGE = "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current, or disable this rule in commonality.toml with a reason."
 SCD2_RULE = Path(__file__).resolve().parent.parent / "commonality" / "rules" / "data-scd2-dimensions.toml"
 
 
 def team_scd2(strip_disable_hint):
     """Text of a lab-overlay team rule with the built-in SCD2 rule's id. The stock variant is the built-in text unchanged;
     the other omits the 'or disable this rule in commonality.toml with a reason' clause."""
-    t = SCD2_RULE.read_text()
-    if strip_disable_hint:
-        new = re.sub(r'message = ".*"', 'message = "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current."', t)
-        assert new != t
-        t = new
+    msg = STOCK_SCD2_MESSAGE if not strip_disable_hint else "Dimension tables default to SCD Type 2: add effective_from, effective_to and is_current."
+    t = re.sub(r'message = ".*"', lambda _: f'message = "{msg}"', SCD2_RULE.read_text())
     return t
 
 
