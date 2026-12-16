@@ -533,6 +533,73 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("already written", msg)
         self.assertNotIn("old.sql", msg)
 
+    # --- a shell command is refused for the violations it adds, not for ones the file already had (#29)
+    def shell_change(self, name, text, commit=False):
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / name).write_text(text)
+        if commit:
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "command")
+        return self.bash("PostToolUse")
+
+    def test_shell_command_on_a_tracked_file_that_already_violates_is_not_refused(self):
+        self.shell_repo()
+        (self.root / "d.sql").write_text(BAD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "violating, tracked")
+        self.assertEqual(self.shell_change("d.sql", BAD_DIM.replace("name TEXT", "name TEXT, e TEXT"))[0], 0)  # sed -i
+
+    def test_shell_command_on_an_already_changed_violating_file_is_not_refused(self):
+        self.shell_repo()
+        (self.root / "d.sql").write_text(BAD_DIM)  # untracked and violating before the command
+        self.assertEqual(self.shell_change("d.sql", BAD_DIM + "\n-- a comment\n")[0], 0)
+
+    def test_shell_command_that_adds_a_violation_to_a_clean_file_is_still_refused(self):
+        self.shell_repo()
+        (self.root / "d.sql").write_text(GOOD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "clean")
+        code, msg = self.shell_change("d.sql", BAD_DIM)
+        self.assertEqual(code, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+
+    def test_shell_command_that_commits_a_change_to_a_violating_file_is_not_refused(self):
+        self.shell_repo()
+        (self.root / "d.sql").write_text(BAD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "violating, tracked")
+        self.assertEqual(self.shell_change("d.sql", BAD_DIM + "\n-- x\n", commit=True)[0], 0)
+
+    def test_shell_command_adding_a_different_blocking_rule_is_refused(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "team").mkdir()
+        (self.root / "team" / "no-drop.toml").write_text(
+            'id = "team.no-drop"\nseverity = "block"\napplies_to = ["*.sql"]\nmessage = "no drop"\nforbid = ["(?i)drop table"]\n')
+        (self.root / "commonality.toml").write_text('rules_dir = "team"\n')
+        (self.root / "d.sql").write_text(BAD_DIM)
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        code, msg = self.shell_change("d.sql", BAD_DIM + "\nDROP TABLE x;\n")
+        self.assertEqual(code, 2)
+        self.assertIn("team.no-drop", msg)
+        self.assertNotIn("data.scd2-dimensions", msg)
+
+    def test_shell_command_context_says_the_violation_was_already_there(self):
+        self.shell_repo()
+        (self.root / "d.sql").write_text(BAD_DIM)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "violating, tracked")
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "d.sql").write_text(BAD_DIM + "\n-- x\n")
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(self.root), "hook_event_name": "PostToolUse",
+                                                             "tool_name": "Bash", "tool_input": {"command": "x"}}))), \
+                redirect_stderr(io.StringIO()), redirect_stdout(out):
+            self.assertEqual(cli.cmd_hook(), 0)
+        self.assertIn("already in the file before this command", out.getvalue())
+
     def test_shell_command_is_checked_against_the_work_item_scope(self):
         self.shell_repo()
         self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
