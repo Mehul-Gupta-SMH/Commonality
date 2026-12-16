@@ -331,6 +331,8 @@ No. Projects such as [chock](https://github.com/open-coder-ai/chock) already com
 python -m unittest discover -s tests
 ```
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+
 ## License
 
 Apache-2.0
