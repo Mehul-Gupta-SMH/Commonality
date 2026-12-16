@@ -268,6 +268,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=420)
     ap.add_argument("--venv", default="/tmp/cvenv")
     ap.add_argument("--model", default="haiku", help="model passed to claude -p --model")
+    ap.add_argument("--est", type=float, default=0.04, help="estimated $ per in-flight run, used to stop before --budget is passed (Opus needs about 0.30)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--bash", action=argparse.BooleanOptionalAction, default=True, help="pre-approve the Bash tool")
     a = ap.parse_args()
@@ -278,7 +279,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     state = {"spent": store.spent(out), "inflight": 0, "stop": False, "limit": False}
-    EST = 0.04
+    EST = a.est
 
     def work(job):
         t, arm, n = job

@@ -126,6 +126,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=420)
     ap.add_argument("--venv", default="/tmp/cvenv")
     ap.add_argument("--model", default="haiku")
+    ap.add_argument("--est", type=float, default=0.6, help="estimated $ per in-flight conversation, used to stop before --budget is passed")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--out", default="conv3")
@@ -134,7 +135,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     state = {"spent": store.spent(out), "inflight": 0, "stop": False}
-    EST = 0.6
+    EST = args.est
 
     def work(job):
         arm, rep = job
