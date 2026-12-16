@@ -933,6 +933,77 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("edits are blocked", msg)
         self.assertEqual(self.hook({**edit, "tool_name": "Bash"})[0], 0)  # init must stay runnable
 
+    # --- recovering from a lockout (#18)
+
+    def test_broken_overlay_can_be_fixed_from_inside_the_session(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "commonality.toml").write_text("rules_dir = \n")  # broken
+        pre = {"hook_event_name": "PreToolUse", "tool_name": "Edit"}
+        fix = self.hook({**pre, "tool_input": {"file_path": str(self.root / "commonality.toml"), "old_string": "x", "new_string": "y"}})
+        self.assertEqual(fix[0], 0)  # the overlay itself can be edited
+        other = self.hook({**pre, "tool_input": {"file_path": str(self.root / "a.py"), "old_string": "x", "new_string": "y"}})
+        self.assertEqual(other[0], 2)  # nothing else can
+        self.assertIn("COMMONALITY_HOOKS=warn", other[1])
+        self.assertIn("edit commonality.toml", other[1])
+        (self.root / "commonality.toml").write_text("")  # the fix
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)  # init is runnable and refreshes the lock
+        self.assertIsNone(core.lock_problem(self.root))
+
+    def test_a_broken_rule_file_in_the_rules_dir_can_be_fixed_too(self):
+        (self.root / "team").mkdir()
+        (self.root / "commonality.toml").write_text('rules_dir = "team"\n')
+        (self.root / "team" / "bad.toml").write_text('id = "team.x"\n')  # missing fields
+        pre = {"hook_event_name": "PreToolUse", "tool_name": "Write"}
+        self.assertEqual(self.hook({**pre, "tool_input": {"file_path": str(self.root / "team" / "bad.toml"), "content": "x"}})[0], 0)
+        self.assertEqual(self.hook({**pre, "tool_input": {"file_path": str(self.root / "team" / "notes.md"), "content": "x"}})[0], 2)
+
+    def test_warn_mode_lets_a_refused_edit_through_and_tells_the_agent_after(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        path = str(self.root / "d.sql")
+        with mock.patch.dict("os.environ", {"COMMONALITY_HOOKS": "warn"}):
+            code, msg = self.pre("Write", {"file_path": path, "content": BAD_DIM})
+            self.assertEqual(code, 0)
+            self.assertIn("COMMONALITY_HOOKS=warn, not blocking", msg)
+            self.assertIn("data.scd2-dimensions", msg)
+            (self.root / "d.sql").write_text(BAD_DIM)
+            out = io.StringIO()
+            payload = {"cwd": str(self.root), "hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": path}}
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), redirect_stderr(io.StringIO()), redirect_stdout(out):
+                self.assertEqual(cli.cmd_hook(), 0)
+            self.assertIn("additionalContext", out.getvalue())
+            self.assertIn("data.scd2-dimensions", out.getvalue())
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": BAD_DIM})[0], 2)  # off again without the variable
+
+    def test_warn_mode_covers_a_broken_overlay_too(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        with mock.patch.dict("os.environ", {"COMMONALITY_HOOKS": "warn"}):
+            self.assertEqual(self.pre("Write", {"file_path": str(self.root / "a.py"), "content": "x"})[0], 0)
+
+    def test_missing_binary_message_says_what_to_do_and_warn_mode_passes(self):
+        r = subprocess.run(["/bin/sh", "-c", cli.HOOK_CMD], input="{}", capture_output=True, text=True, env={"PATH": ""})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Tell the user", r.stderr)
+        self.assertIn("COMMONALITY_HOOKS=warn", r.stderr)
+        r = subprocess.run(["/bin/sh", "-c", cli.HOOK_CMD], input="{}", capture_output=True, text=True,
+                           env={"PATH": "", "COMMONALITY_HOOKS": "warn"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("NOT enforced", r.stderr)
+
+    def test_init_warns_when_commonality_is_not_on_the_path(self):
+        err = io.StringIO()
+        with mock.patch("shutil.which", return_value=None), redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.run_in(cli.cmd_init)
+        self.assertIn("not on the PATH", err.getvalue())
+        err = io.StringIO()
+        with mock.patch("shutil.which", return_value="/usr/bin/commonality"), redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.run_in(cli.cmd_init)
+        self.assertNotIn("not on the PATH", err.getvalue())
+
     # --- unknown kinds (#6)
 
     def test_unknown_kind_warns_on_work_and_check(self):

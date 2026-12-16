@@ -1,5 +1,7 @@
 """commonality init | check [paths] | work [FILE|--clear] | hook (called by the agent harness). Add --debug for tracebacks."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -14,8 +16,15 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
 HOOK = "commonality hook"
 # Fails closed: a missing install would otherwise make the hook a silent no-op (exit 127 does not block).
-HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { echo "commonality is not installed here, so its rules are '
-            'not enforced: install it, or remove its hooks from .claude/settings.json" >&2; exit 2; }; ' + HOOK)
+# COMMONALITY_HOOKS=warn is the way out for a person: set in the environment Claude Code starts in (a shell command
+# runs in its own shell, so an agent cannot set it for the hooks that way).
+HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { '
+            '[ "$COMMONALITY_HOOKS" = warn ] && { echo "commonality is not installed here: its rules are NOT enforced '
+            '(COMMONALITY_HOOKS=warn)" >&2; exit 0; }; '
+            'echo "commonality is not installed here, so edits and shell calls are blocked. Tell the user. They can '
+            'install it (pip install commonality, or pip install . in a clone), start Claude Code with '
+            'COMMONALITY_HOOKS=warn to run without enforcement, or remove the hooks from .claude/settings.json by hand." '
+            '>&2; exit 2; }; ' + HOOK)
 
 
 def _violations(root, rules, paths, kind=None):
@@ -182,6 +191,11 @@ def cmd_init():
             entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": HOOK_CMD}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
     print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}")
+    if not shutil.which("commonality"):
+        print("warning: `commonality` is not on the PATH here. The hooks call it, and while it is missing every edit "
+              "and shell call in Claude Code is blocked. Put it on the PATH that Claude Code starts with "
+              "(pip install commonality, or pip install . in a clone), or start Claude Code with "
+              "COMMONALITY_HOOKS=warn to run without enforcement.", file=sys.stderr)
     return 0
 
 
@@ -352,8 +366,49 @@ def _edited_paths(tool_input, root, cwd):
     return [_rel(root, tool_input["file_path"], cwd)] if tool_input.get("file_path") else []
 
 
+def _config_edit(payload, root, cwd):
+    """True for an edit of commonality.toml or a file in its rules directory: the way to fix a broken overlay or rule."""
+    tool_input = payload.get("tool_input", {})
+    if payload.get("tool_name") not in EDIT_TOOLS or not tool_input.get("file_path"):
+        return False
+    rel = _rel(root, tool_input["file_path"], cwd)
+    if rel == core.OVERLAY:
+        return True
+    try:
+        team = tomllib.loads((Path(root) / core.OVERLAY).read_text()).get("rules_dir")
+    except (OSError, ValueError):
+        return False
+    return bool(team) and isinstance(team, str) and rel.startswith(team.rstrip("/") + "/") and rel.endswith(".toml")
+
+
 def cmd_hook():
     payload = json.load(sys.stdin)
+    if os.environ.get("COMMONALITY_HOOKS") == "warn":
+        return _warn_only(payload)
+    return _run_hook(payload)
+
+
+def _warn_only(payload):
+    """COMMONALITY_HOOKS=warn: run the checks, never block. A refusal before an edit is let through with a note;
+    one after a write is passed to the agent as context. For a person who is locked out, set in the environment
+    Claude Code starts in (a session cannot set it for its own hooks)."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = _run_hook(payload)
+    text = err.getvalue().strip()
+    if code != 2:
+        if text:
+            print(text, file=sys.stderr)
+        return code
+    note = f"commonality (COMMONALITY_HOOKS=warn, not blocking): {text}"
+    if payload.get("hook_event_name") == "PostToolUse":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+    else:
+        print(note, file=sys.stderr)
+    return 0
+
+
+def _run_hook(payload):
     try:
         return _hook(payload)
     except (ValueError, OSError, subprocess.CalledProcessError) as e:
@@ -361,8 +416,13 @@ def cmd_hook():
         # enforcement off. Block instead, except before a shell command: `commonality init` must still run.
         if payload.get("tool_name") == "Bash" and payload.get("hook_event_name") == "PreToolUse":
             return 0
-        print(f"commonality: {e}\nThe rules cannot be loaded, so edits are blocked until this is fixed "
-              f"(run `commonality check` in a terminal).", file=sys.stderr)
+        cwd = Path(payload.get("cwd") or Path.cwd())
+        if payload.get("hook_event_name") == "PreToolUse" and _config_edit(payload, _find_root(cwd), cwd):
+            return 0  # fixing the overlay or a rule file is the way out; it is checked again after
+        print(f"commonality: {e}\nThe rules cannot be loaded, so edits are blocked until this is fixed. "
+              f"You can edit commonality.toml or a file in its rules directory to fix it, then run `commonality init`. "
+              f"A person can also run `commonality check` in a terminal, or start Claude Code with "
+              f"COMMONALITY_HOOKS=warn to run without enforcement.", file=sys.stderr)
         return 2
 
 
@@ -375,6 +435,8 @@ def _hook(payload):
         return 0
     if payload.get("hook_event_name") == "PreToolUse":
         if problem := core.lock_problem(root):
+            if _config_edit(payload, root, cwd):
+                return 0  # the overlay and rule files are how the lock gets current; init may need them fixed first
             print(f"Edits are blocked until the rules are installed. {problem}", file=sys.stderr)
             return 2
         item = core.load_work_item(root)
