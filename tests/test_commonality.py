@@ -314,6 +314,93 @@ class ProjectTests(unittest.TestCase):
         # a warn-severity violation is not refused here (the post-edit check passes it on as context)
         self.assertEqual(self.pre("Write", {"file_path": str(self.root / "a.py"), "content": LOOP})[0], 0)
 
+    # --- an edit is refused for the violations it adds, not for ones the file already had (#20)
+    def overblock_repo(self, bad_file):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "team").mkdir()
+        (self.root / "team" / "no-drop.toml").write_text(
+            'id = "team.no-drop"\nseverity = "block"\napplies_to = ["*.sql"]\nmessage = "no drop"\nforbid = ["(?i)drop table"]\n')
+        (self.root / "commonality.toml").write_text('rules_dir = "team"\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "d.sql").write_text(bad_file)
+
+    def edit_cycle(self, old, new):
+        """Pre-edit, apply the edit, post-edit: (pre code, pre msg, post code, post msg)."""
+        f = self.root / "d.sql"
+        ti = {"file_path": str(f), "old_string": old, "new_string": new}
+        pre = self.pre("Edit", ti)
+        if pre[0] != 0:
+            return (*pre, None, None)
+        f.write_text(f.read_text().replace(old, new, 1))
+        post = self.hook({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ti})
+        return (*pre, *post)
+
+    def test_unrelated_edit_to_a_file_that_already_violates_is_not_refused(self):
+        self.overblock_repo(BAD_DIM)
+        pre, _, post, msg = self.edit_cycle("name TEXT", "name TEXT, email TEXT")
+        self.assertEqual((pre, post), (0, 0))
+
+    def test_post_edit_passes_the_existing_violation_on_as_context(self):
+        self.overblock_repo(BAD_DIM)
+        f = self.root / "d.sql"
+        ti = {"file_path": str(f), "old_string": "name TEXT", "new_string": "name TEXT, email TEXT"}
+        self.assertEqual(self.pre("Edit", ti)[0], 0)
+        f.write_text(f.read_text().replace("name TEXT", "name TEXT, email TEXT"))
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(self.root), "hook_event_name": "PostToolUse",
+                                                             "tool_name": "Edit", "tool_input": ti}))), \
+                redirect_stderr(io.StringIO()), redirect_stdout(out):
+            code = cli.cmd_hook()
+        self.assertEqual(code, 0)
+        self.assertIn("already in the file before this edit", out.getvalue())
+        self.assertIn("data.scd2-dimensions", out.getvalue())
+
+    def test_a_new_violation_in_a_clean_file_is_still_refused(self):
+        self.overblock_repo(GOOD_DIM)
+        pre, msg, _, _ = self.edit_cycle(" is_current BOOL", " x BOOL")
+        self.assertEqual(pre, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+
+    def test_a_different_blocking_rule_is_refused_even_when_another_rule_already_fails(self):
+        self.overblock_repo(BAD_DIM)
+        pre, msg, _, _ = self.edit_cycle("name TEXT", "name TEXT); DROP TABLE x; (")
+        self.assertEqual(pre, 2)
+        self.assertIn("team.no-drop", msg)
+        self.assertNotIn("data.scd2-dimensions", msg)
+
+    def test_parallel_edits_of_two_violating_files_do_not_lose_each_others_before(self):
+        self.overblock_repo(BAD_DIM)
+        (self.root / "e.sql").write_text(BAD_DIM)
+        tis = [{"file_path": str(self.root / n), "old_string": "name TEXT", "new_string": "name TEXT, x TEXT"} for n in ("d.sql", "e.sql")]
+        for ti in tis:
+            self.assertEqual(self.pre("Edit", ti)[0], 0)  # both pre-edit hooks run before either post-edit hook
+        for ti in tis:
+            f = Path(ti["file_path"])
+            f.write_text(f.read_text().replace("name TEXT", "name TEXT, x TEXT"))
+            self.assertEqual(self.hook({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ti})[0], 0)
+
+    def test_a_before_is_used_once(self):
+        self.overblock_repo(BAD_DIM)
+        ti = {"file_path": str(self.root / "d.sql"), "old_string": "name TEXT", "new_string": "name TEXT, x TEXT"}
+        self.assertEqual(self.pre("Edit", ti)[0], 0)
+        post = {"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ti}
+        self.assertEqual(self.hook(post)[0], 0)
+        self.assertEqual(self.hook(post)[0], 2)  # no pre-edit hook ran for this one: the whole file is held to the rules
+
+    def test_post_edit_without_a_saved_before_still_blocks(self):
+        self.overblock_repo(BAD_DIM)
+        code, msg = self.hook({"hook_event_name": "PostToolUse", "tool_name": "Edit",
+                               "tool_input": {"file_path": str(self.root / "d.sql")}})
+        self.assertEqual(code, 2)
+
+    def test_without_a_git_dir_the_whole_file_is_still_held_to_the_rules(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / "d.sql").write_text(BAD_DIM)
+        pre = self.pre("Edit", {"file_path": str(self.root / "d.sql"), "old_string": "name TEXT", "new_string": "name TEXT, e TEXT"})
+        self.assertEqual(pre[0], 2)
+
     def test_pre_edit_applies_edit_and_multiedit_to_the_file_before_checking(self):
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)
