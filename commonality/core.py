@@ -30,6 +30,7 @@ class Rule:
     python: str = ""  # optional AST matcher (see ast_checks.py); require/forbid are the fallback if the file does not parse
     calls: tuple = ()  # call-name globs the matcher looks for
     decorator: str = ""  # decorator glob, for the matcher that looks inside a decorated class
+    strip_comments: bool = False  # SQL rules: ignore `--` and `/* */` comments, so a name in a comment satisfies or triggers nothing
 
 
 def _overlay(root):
@@ -220,6 +221,36 @@ def scope_problem(item, path):
     return None
 
 
+def strip_sql_comments(text):
+    """Drop `-- ...` and `/* ... */` comments. String literals and quoted names ('..', "..", `..`) are kept as they are,
+    so a `--` inside a literal does not eat the rest of the line. Newlines stay."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            j = i + 1
+            while j < n:
+                if text[j] == c:
+                    if j + 1 < n and text[j + 1] == c:  # a doubled quote is an escaped quote
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("--", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def check_text(rules, path, text, kind=None):
     """Yield (rule, detail) for each violation of `text` as file `path`, under work-item `kind`."""
     for r in rules:
@@ -227,13 +258,14 @@ def check_text(rules, path, text, kind=None):
             continue
         if not any(PurePath(path).match(g) for g in r.applies_to):
             continue
-        if r.when and not re.search(r.when, text):
+        body = strip_sql_comments(text) if r.strip_comments else text  # per rule: other rules see the file as written
+        if r.when and not re.search(r.when, body):
             continue
-        if r.python and (hits := ast_checks.run(r, text)) is not None:
+        if r.python and (hits := ast_checks.run(r, body)) is not None:
             for h in hits:
                 yield r, h
             continue
-        if missing := [p for p in r.require if not re.search(p, text)]:
+        if missing := [p for p in r.require if not re.search(p, body)]:
             yield r, f"{len(missing)} of {len(r.require)} required patterns missing"
-        if any(re.search(p, text) for p in r.forbid):
+        if any(re.search(p, body) for p in r.forbid):
             yield r, "forbidden pattern found"

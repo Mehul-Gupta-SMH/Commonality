@@ -61,6 +61,43 @@ class RuleTests(unittest.TestCase):
                 self.assertEqual(violations("a.sql", head + " analytics.dim_customer (id INT, effective_from DATE, "
                                                             "effective_to DATE, is_current BOOL);"), set())
 
+    def test_scd2_covers_backtick_and_bracket_quoted_names(self):
+        cols = " (id INT, effective_from DATE, effective_to DATE, is_current BOOL);"
+        for name in ("`proj.ds.dim_customer`", "`dim_customer`", "[dbo].[dim_customer]", "[dim_customer]", '"analytics"."dim_customer"'):
+            with self.subTest(name=name):
+                self.assertEqual(violations("a.sql", f"CREATE TABLE {name} (id INT);"), {"data.scd2-dimensions"})
+                self.assertEqual(violations("a.sql", f"CREATE TABLE {name}{cols}"), set())
+        self.assertEqual(violations("a.sql", "CREATE TABLE `proj.ds.fact_sales` (id INT);"), set())
+
+    def test_scd2_ignores_comments(self):
+        for text in ("CREATE TABLE dim_x (id INT); -- TODO effective_from, effective_to, is_current",
+                     "CREATE TABLE dim_x (id INT); /* effective_from effective_to is_current */",
+                     "CREATE TABLE dim_x AS SELECT id -- effective_from, effective_to, is_current\nFROM t;"):
+            with self.subTest(text=text):
+                self.assertEqual(violations("a.sql", text), {"data.scd2-dimensions"})  # a mention in a comment is not a column
+        self.assertEqual(violations("a.sql", "-- CREATE TABLE dim_x (id INT);\nSELECT 1;"), set())  # commented out
+        self.assertEqual(violations("a.sql", "/* CREATE TABLE dim_x (id INT); */ SELECT 1;"), set())
+        # a literal that contains `--` or `/*` is not a comment, and the columns after it still count
+        self.assertEqual(violations("a.sql", "CREATE TABLE dim_x (note TEXT DEFAULT '--', effective_from DATE, "
+                                            "effective_to DATE, is_current BOOL);"), set())
+        self.assertEqual(violations("a.sql", "CREATE TABLE dim_x (note TEXT DEFAULT '/*', effective_from DATE, "
+                                            "effective_to DATE, is_current BOOL);"), set())
+
+    def test_strip_sql_comments(self):
+        f = core.strip_sql_comments
+        self.assertEqual(f("a -- b\nc"), "a \nc")
+        self.assertEqual(f("a /* b\n c */ d"), "a   d")
+        self.assertEqual(f("a '--' b"), "a '--' b")
+        self.assertEqual(f("a 'it''s -- x' b"), "a 'it''s -- x' b")  # doubled quote stays inside the literal
+        self.assertEqual(f('a "x -- y" b'), 'a "x -- y" b')
+        self.assertEqual(f("a /* unterminated"), "a  ")  # the comment becomes a space
+        self.assertEqual(f("a 'unterminated -- x"), "a 'unterminated -- x")
+
+    def test_strip_comments_applies_only_to_rules_that_ask(self):
+        # the backfill rule does not strip: a commented DELETE still counts for it, as before
+        text = "INSERT INTO fact_sales SELECT * FROM staging; -- DELETE FROM fact_sales WHERE d = 1"
+        self.assertEqual(violations("a.sql", text), set())
+
     def test_scd2_leaves_views_and_other_tables_alone(self):
         # a view's columns come from a query; the history columns belong on the table underneath (deliberate, #19)
         for text in ("CREATE VIEW dim_customer AS SELECT 1;",
