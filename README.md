@@ -3,6 +3,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Mehul-Gupta-SMH/Commonality/actions/workflows/commonality.yml"><img src="https://github.com/Mehul-Gupta-SMH/Commonality/actions/workflows/commonality.yml/badge.svg?branch=main" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.11, 3.12, 3.13 (the CI matrix)">
+  <img src="https://img.shields.io/badge/tested%20with-Claude%20Code-D97757" alt="Tested with Claude Code">
+  <a href="eval/results/results4.md"><img src="https://img.shields.io/badge/eval-Haiku%20%C2%B7%20Sonnet%20%C2%B7%20Opus-4c1" alt="Evaluated on Haiku, Sonnet and Opus"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
   <a href="https://www.bestpractices.dev/projects/18165"><img src="https://www.bestpractices.dev/projects/18165/badge" alt="OpenSSF Best Practices"></a>
 </p>
 
