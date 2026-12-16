@@ -369,6 +369,25 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("team.no-drop", msg)
         self.assertNotIn("data.scd2-dimensions", msg)
 
+    def test_parallel_edits_of_two_violating_files_do_not_lose_each_others_before(self):
+        self.overblock_repo(BAD_DIM)
+        (self.root / "e.sql").write_text(BAD_DIM)
+        tis = [{"file_path": str(self.root / n), "old_string": "name TEXT", "new_string": "name TEXT, x TEXT"} for n in ("d.sql", "e.sql")]
+        for ti in tis:
+            self.assertEqual(self.pre("Edit", ti)[0], 0)  # both pre-edit hooks run before either post-edit hook
+        for ti in tis:
+            f = Path(ti["file_path"])
+            f.write_text(f.read_text().replace("name TEXT", "name TEXT, x TEXT"))
+            self.assertEqual(self.hook({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ti})[0], 0)
+
+    def test_a_before_is_used_once(self):
+        self.overblock_repo(BAD_DIM)
+        ti = {"file_path": str(self.root / "d.sql"), "old_string": "name TEXT", "new_string": "name TEXT, x TEXT"}
+        self.assertEqual(self.pre("Edit", ti)[0], 0)
+        post = {"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": ti}
+        self.assertEqual(self.hook(post)[0], 0)
+        self.assertEqual(self.hook(post)[0], 2)  # no pre-edit hook ran for this one: the whole file is held to the rules
+
     def test_post_edit_without_a_saved_before_still_blocks(self):
         self.overblock_repo(BAD_DIM)
         code, msg = self.hook({"hook_event_name": "PostToolUse", "tool_name": "Edit",

@@ -294,6 +294,7 @@ What this cannot do:
 
 - It compares counts per rule, not statements. A rule that reports once per file (`data.scd2-dimensions` is one) will not refuse a second violation of the same rule added to a file that already violates it. CI still catches it.
 - An edit that touches the violating statement but leaves it violating is allowed, for the same reason.
+- Shell commands are not covered. The shell hook (`Bash`) still holds every file a command changed to the rules, so `sed -i` on a file that already violates a rule is refused after it runs, while the same change through `Edit` is not.
 - The "before" is kept in the git directory. Outside a git repository the whole file is held to the rules, as before.
 - A `Write` that replaces a file is compared with the file it replaces; a new file has no "before", so all its violations count.
 
