@@ -300,7 +300,7 @@ A rule is turned off with a `[[disable]]` entry (and a reason) in `commonality.t
 
 An edit, or a shell command, is refused for the `block` violations it **adds**, not for ones the file already had. The pre-edit hook counts each blocking rule's findings in the file before and after the edit; if a rule was already violated and has no more findings afterwards, the edit goes through, and the post-edit check passes the violation on to the agent as context ("already in the file before this edit") instead of exiting 2. `commonality check` in CI still fails while the violation is in the file, so the merge is still refused.
 
-The shell hook (`Bash`) follows the same rule: The shell hook (`Bash`) compares each changed file with what it violated before the command: the saved state for a file that was already changed, or the last commit for a clean one. A command that touches a violating file without adding a violation is not refused, and the agent gets the same "already in the file" context. A new file has no "before", so all its violations count. Outside a git repository the shell hook does nothing, as before.
+The shell hook (`Bash`) follows the same rule. It compares each changed file with what it violated before the command: the saved state for a file that was already changed, or the last commit for a clean one. A command that touches a violating file without adding a violation is not refused, and the agent gets the same "already in the file" context. A new file has no "before", so all its violations count. Outside a git repository the shell hook does nothing, as before.
 
 What this cannot do:
 
