@@ -8,3 +8,8 @@ message = "Dimension tables default to SCD Type 2: add effective_from, effective
 strip_comments = true  # a column name or a CREATE TABLE inside a comment counts for nothing
 when = '(?is)create\s+(?:or\s+replace\s+)?(?:(?:temp|temporary|transient|external)\s+)?table\s+(?:if\s+not\s+exists\s+)?[\w."`\[\]]*dim_'
 require = ['(?i)\beffective_from\b', '(?i)\beffective_to\b', '(?i)\bis_current\b']
+# With sqlglot installed (pip install commonality[sql]) each dim_* table is also checked on its real columns: the column list of a
+# CREATE TABLE, or the select list of a CREATE TABLE ... AS SELECT (a SELECT * is not judged). The regexes above still run.
+sql = "table-columns"
+tables = ["*dim_*"]
+columns = ["effective_from", "effective_to", "is_current"]
