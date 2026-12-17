@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from commonality import cli, core
+from commonality import cli, core, sql_checks
 
 BAD_DIM = "CREATE TABLE dim_customer (id INT, name TEXT);"
 GOOD_DIM = "CREATE TABLE dim_customer (id INT, effective_from DATE, effective_to DATE, is_current BOOL);"
@@ -97,6 +97,61 @@ class RuleTests(unittest.TestCase):
         # the backfill rule does not strip: a commented DELETE still counts for it, as before
         text = "INSERT INTO fact_sales SELECT * FROM staging; -- DELETE FROM fact_sales WHERE d = 1"
         self.assertEqual(violations("a.sql", text), set())
+
+    # --- the optional sqlglot matcher (#22): the real columns of a CREATE TABLE ... AS SELECT
+    CTAS_SUBQUERY = ("CREATE TABLE dim_x AS SELECT id FROM (SELECT id, 1 AS effective_from, 2 AS effective_to, "
+                     "3 AS is_current FROM t) s;")
+    CTAS_OK = "CREATE TABLE dim_x AS SELECT id, f AS effective_from, t AS effective_to, c AS is_current FROM src;"
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_scd2_ctas_is_checked_on_its_select_list(self):
+        self.assertEqual(violations("a.sql", self.CTAS_SUBQUERY), {"data.scd2-dimensions"})  # the names only appear in a subquery
+        self.assertEqual(violations("a.sql", self.CTAS_OK), set())
+        self.assertEqual(violations("a.sql", "CREATE TABLE dim_x AS SELECT * FROM src;"), {"data.scd2-dimensions"})  # regex: names absent
+        for text in ("CREATE TABLE `proj.ds.dim_x` AS SELECT id FROM (SELECT 1 AS effective_from, 2 AS effective_to, 3 AS is_current) s",
+                     "CREATE TABLE [dbo].[dim_x] (id INT)"):
+            with self.subTest(text=text):
+                self.assertEqual(violations("a.sql", text), {"data.scd2-dimensions"})
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_scd2_reports_one_bad_table_once(self):
+        for text in (BAD_DIM, "CREATE TABLE dim_x AS SELECT id FROM src;"):
+            with self.subTest(text=text):
+                findings = [d for r, d in core.check_text(core.load_rules("."), "a.sql", text) if r.id == "data.scd2-dimensions"]
+                self.assertEqual(len(findings), 1, findings)  # the regex fires, so the parser stays quiet
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_scd2_second_bad_table_in_a_file_is_found(self):
+        # the regex alone is satisfied by the first table's columns; the parser judges each statement
+        text = GOOD_DIM + "\nCREATE TABLE dim_other AS SELECT id FROM src;"
+        self.assertEqual(violations("a.sql", text), {"data.scd2-dimensions"})
+        findings = [d for r, d in core.check_text(core.load_rules("."), "a.sql", text) if r.id == "data.scd2-dimensions"]
+        self.assertTrue(any("dim_other" in d for d in findings), findings)
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_scd2_parser_does_not_judge_what_it_cannot_read(self):
+        self.assertEqual(violations("a.sql", "CREATE TABLE dim_x AS SELECT {{ cols }} FROM {{ ref('src') }};\n"
+                                            "-- effective_from effective_to is_current"), {"data.scd2-dimensions"})  # regex still decides
+        star = "CREATE TABLE dim_x AS SELECT * FROM src; /* */ SELECT 1 AS effective_from, 2 AS effective_to, 3 AS is_current;"
+        self.assertEqual(violations("a.sql", star), set())  # SELECT * is not judged by the parser; the regex is satisfied
+
+    def test_scd2_falls_back_to_the_regex_without_sqlglot(self):
+        with mock.patch.object(sql_checks, "sqlglot", None):
+            self.assertFalse(sql_checks.available())
+            self.assertEqual(violations("a.sql", self.CTAS_SUBQUERY), set())  # the old, known gap
+            self.assertEqual(violations("a.sql", BAD_DIM), {"data.scd2-dimensions"})  # the regexes still work
+
+    def test_sql_matcher_needs_tables_and_columns_and_a_known_name(self):
+        base = 'id = "t.x"\napplies_to = ["*.sql"]\nmessage = "m"\nrequire = ["x"]\n'
+        for body, msg in ((base + 'sql = "nope"\ntables = ["*"]\ncolumns = ["a"]\n', "unknown sql matcher"),
+                          (base + 'sql = "table-columns"\n', "needs 'tables' and 'columns'")):
+            with self.subTest(msg=msg), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "r").mkdir()
+                (Path(d) / "commonality.toml").write_text('rules_dir = "r"\n')
+                (Path(d) / "r" / "x.toml").write_text(body)
+                with self.assertRaises(ValueError) as cm:
+                    core.load_rules(d)
+                self.assertIn(msg, str(cm.exception))
 
     def test_scd2_leaves_views_and_other_tables_alone(self):
         # a view's columns come from a query; the history columns belong on the table underneath (deliberate, #19)
@@ -247,6 +302,9 @@ class ProjectTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
+        found = mock.patch("shutil.which", return_value="/usr/bin/commonality")  # `init` warns when it is not on the PATH
+        found.start()
+        self.addCleanup(found.stop)
 
     def run_in(self, fn, *a):
         with mock.patch("pathlib.Path.cwd", return_value=self.root):
@@ -691,7 +749,7 @@ class ProjectTests(unittest.TestCase):
         self.git("checkout", "-q", "-b", "work")
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)
-        self.assertNotIn("notice:", out.getvalue())  # nothing changed
+        self.assertNotIn("notice: commonality.toml changed", out.getvalue())  # nothing changed
         (self.root / "commonality.toml").write_text('[[disable]]\nid = "data.scd2-dimensions"\nreason = "static lookup"\n')
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)  # the agent's route: edit the overlay, refresh the lock

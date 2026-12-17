@@ -10,7 +10,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import core
+from . import core, sql_checks
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
@@ -167,7 +167,11 @@ def cmd_check(args):
     if item and (problem := core.kind_problem(root, item["kind"])):
         print(("error: " if core.strict_kinds(root) else "warning: ") + problem)
         failed |= core.strict_kinds(root)
-    for p, r, detail in _violations(root, core.load_rules(root), paths, item and item["kind"]):
+    rules = core.load_rules(root)
+    if not sql_checks.available() and (needs := [r.id for r in rules if r.sql]):
+        print(f"notice: sqlglot is not installed, so the SQL parser checks of {', '.join(needs)} are off and only their regexes "
+              "run (a CREATE TABLE ... AS SELECT is not checked on its real columns). pip install commonality[sql] turns them on.")
+    for p, r, detail in _violations(root, rules, paths, item and item["kind"]):
         print(_fmt(p, r, detail))
         failed |= r.severity == "block"
     return 1 if failed else 0

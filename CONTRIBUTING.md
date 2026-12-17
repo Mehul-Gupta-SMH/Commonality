@@ -12,7 +12,7 @@ pull request is the easiest way in.
 
 ## Set up and test
 
-Python 3.11 or newer. The core uses the standard library only; please do not add a runtime dependency.
+Python 3.11 or newer. The core uses the standard library only; please do not add a runtime dependency. The one optional extra is `sql` (sqlglot, for the SQL parser checks): install it with `pip install sqlglot` to run all the tests, which skip the parser tests without it. CI runs with it.
 
 ```bash
 git clone https://github.com/Mehul-Gupta-SMH/Commonality && cd Commonality

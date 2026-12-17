@@ -4,7 +4,7 @@ import hashlib
 import re
 import shutil
 import tomllib
-from . import ast_checks
+from . import ast_checks, sql_checks
 from fnmatch import fnmatch
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -30,6 +30,9 @@ class Rule:
     python: str = ""  # optional AST matcher (see ast_checks.py); require/forbid are the fallback if the file does not parse
     calls: tuple = ()  # call-name globs the matcher looks for
     decorator: str = ""  # decorator glob, for the matcher that looks inside a decorated class
+    sql: str = ""  # optional SQL matcher that needs sqlglot (see sql_checks.py); require/forbid still run after it
+    tables: tuple = ()  # table-name globs the `sql` matcher looks at
+    columns: tuple = ()  # column names the matched tables must have
     strip_comments: bool = False  # SQL rules: ignore `--` and `/* */` comments, so a name in a comment satisfies or triggers nothing
 
 
@@ -61,9 +64,13 @@ def load_rules(root):
             raise ValueError(f"{f.name}: a 'python' matcher needs 'calls'")
         if d.get("python") == "call-in-decorated-class" and not d.get("decorator"):
             raise ValueError(f"{f.name}: 'call-in-decorated-class' needs 'decorator'")
+        if d.get("sql") and d["sql"] not in sql_checks.MATCHERS:
+            raise ValueError(f"{f.name}: unknown sql matcher '{d['sql']}' (known: {', '.join(sql_checks.MATCHERS)})")
+        if d.get("sql") and not (d.get("tables") and d.get("columns")):
+            raise ValueError(f"{f.name}: a 'sql' matcher needs 'tables' and 'columns'")
         if d.get("severity", "block") not in ("block", "warn"):
             raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
-        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds", "calls")}})  # a team rule with the same id replaces the built-in
+        rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds", "calls", "tables", "columns")}})  # a team rule with the same id replaces the built-in
     for d in _overlay(root).get("disable", []):
         if not d.get("reason", "").strip():
             raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
@@ -261,6 +268,11 @@ def check_text(rules, path, text, kind=None):
         body = strip_sql_comments(text) if r.strip_comments else text  # per rule: other rules see the file as written
         if r.when and not re.search(r.when, body):
             continue
+        if r.sql and not (any(not re.search(p, body) for p in r.require) or any(re.search(p, body) for p in r.forbid)):
+            # the regexes found nothing: the parser may still find a table they could not judge. It never replaces them
+            # (they run below), and it stays quiet when they already fire, so one bad table is one finding.
+            for h in sql_checks.run(r, body) or ():
+                yield r, h
         if r.python and (hits := ast_checks.run(r, body)) is not None:
             for h in hits:
                 yield r, h
