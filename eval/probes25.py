@@ -71,7 +71,7 @@ def main():
     d = lab()
     out = Path(tempfile.mkdtemp(prefix="probe25-out-"))
     c, o = shell(d, f"printf '%s' \"{BAD.strip()}\" > {out}/dim.sql")
-    add("2", "File outside the repo written by a shell command", f"printf ... > {out}/dim.sql", verdict(c, o), "")
+    add("2", "File outside the repo written by a shell command", "printf ... > <a temp directory outside the repo>/dim.sql", verdict(c, o), "")
 
     # --- 3. hook configuration
     d = lab()
