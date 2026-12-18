@@ -13,3 +13,7 @@ require = ['(?i)\beffective_from\b', '(?i)\beffective_to\b', '(?i)\bis_current\b
 sql = "table-columns"
 tables = ["*dim_*"]
 columns = ["effective_from", "effective_to", "is_current"]
+# dbt models are a bare SELECT, so nothing above matches them. A team lists them in commonality.toml, for example
+#   dimension_models = ["models/marts/dim_*.sql"]
+# and each file matching a glob is judged on its output columns (needs sqlglot; Jinja is allowed). Off when the key is absent.
+paths_from = "dimension_models"

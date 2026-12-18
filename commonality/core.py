@@ -33,6 +33,8 @@ class Rule:
     sql: str = ""  # optional SQL matcher that needs sqlglot (see sql_checks.py); require/forbid still run after it
     tables: tuple = ()  # table-name globs the `sql` matcher looks at
     columns: tuple = ()  # column names the matched tables must have
+    paths_from: str = ""  # name of a commonality.toml key that lists dbt model path globs for the `sql` matcher (off when the key is absent)
+    model_paths: tuple = ()  # filled from that key: files matching one of these globs are dbt models (a bare SELECT) and are judged on their output columns
     strip_comments: bool = False  # SQL rules: ignore `--` and `/* */` comments, so a name in a comment satisfies or triggers nothing
 
 
@@ -71,6 +73,12 @@ def load_rules(root):
         if d.get("severity", "block") not in ("block", "warn"):
             raise ValueError(f"{f.name}: severity must be 'block' or 'warn'")
         rules[d["id"]] = Rule(**{**d, **{k: tuple(d.get(k, ())) for k in ("require", "forbid", "kinds", "calls", "tables", "columns")}})  # a team rule with the same id replaces the built-in
+    for r in rules.values():
+        if r.paths_from:
+            globs = _overlay(root).get(r.paths_from, [])
+            if not isinstance(globs, list) or not all(isinstance(g, str) for g in globs):
+                raise ValueError(f"{OVERLAY}: {r.paths_from} must be a list of path globs")
+            r.model_paths = tuple(globs) or r.model_paths
     for d in _overlay(root).get("disable", []):
         if not d.get("reason", "").strip():
             raise ValueError(f"{OVERLAY}: disabling '{d.get('id')}' needs a reason")
@@ -258,12 +266,30 @@ def strip_sql_comments(text):
     return "".join(out)
 
 
+def is_model(rule, path):
+    """True when `path` matches one of the rule's dbt model globs (see `dimension_models` in the README)."""
+    return bool(rule.model_paths) and any(PurePath(path).match(g) for g in rule.model_paths)
+
+
+def unjudged_models(rules, path, text):
+    """(rule, reason) for each dbt-model rule that matches `path` but could not judge it (no sqlglot, a SELECT *, a macro)."""
+    for r in rules:
+        if r.sql and any(PurePath(path).match(g) for g in r.applies_to) and is_model(r, path):
+            reason = sql_checks.run_model(r, text)[1]
+            if reason:
+                yield r, reason
+
+
 def check_text(rules, path, text, kind=None):
     """Yield (rule, detail) for each violation of `text` as file `path`, under work-item `kind`."""
     for r in rules:
         if r.kinds and kind not in r.kinds:
             continue
         if not any(PurePath(path).match(g) for g in r.applies_to):
+            continue
+        if r.sql and is_model(r, path):  # a dbt model has no CREATE TABLE: it is judged on its select list, not by `when`
+            for h in sql_checks.run_model(r, text)[0] or ():
+                yield r, h
             continue
         body = strip_sql_comments(text) if r.strip_comments else text  # per rule: other rules see the file as written
         if r.when and not re.search(r.when, body):

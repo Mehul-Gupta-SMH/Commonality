@@ -7,6 +7,7 @@ rule still run, and the parser is only asked when they found nothing, so a parse
 weakens the rule and one bad table is reported once.
 """
 import logging
+import re
 from fnmatch import fnmatchcase
 
 try:
@@ -92,3 +93,43 @@ def run(rule, text):
     if sqlglot is None:
         return None
     return MATCHERS[rule.sql](rule, text)
+
+
+JINJA_PLACEHOLDER = "__jinja__"
+
+
+def _without_jinja(text):
+    """A dbt model is SQL with Jinja in it. Take the Jinja out so the SQL can be read: `{# #}` comments and `{% %}` tags are
+    dropped (both branches of an `if` stay), a leading `{{ config(...) }}` is dropped, and each other `{{ ... }}` becomes a
+    placeholder name."""
+    text = re.sub(r"\{#.*?#\}", " ", text, flags=re.S)
+    text = re.sub(r"\{\{\s*config\s*\(.*?\)\s*\}\}", " ", text, flags=re.S)  # the usual first line of a model: not part of the SELECT
+    text = re.sub(r"\{%.*?%\}", " ", text, flags=re.S)
+    return re.sub(r"\{\{.*?\}\}", JINJA_PLACEHOLDER, text, flags=re.S)
+
+
+def model_columns(text):
+    """(columns, None) for a dbt model whose output columns are spelled out, else (None, why they cannot be told)."""
+    if sqlglot is None:
+        return None, "sqlglot is not installed (pip install commonality[sql])"
+    statements = _parse(_without_jinja(text))
+    if not statements:
+        return None, "it could not be parsed as SQL"
+    queries = [s for s in statements if isinstance(s, exp.Query)]
+    if len(queries) != 1 or any(isinstance(s, exp.Command) for s in statements):
+        return None, "it could not be read as a single SELECT"
+    selects = queries[0].selects
+    names = [s.alias_or_name for s in selects]
+    if not selects or any(isinstance(s, exp.Star) or (isinstance(s, exp.Column) and isinstance(s.this, exp.Star)) or n == JINJA_PLACEHOLDER
+                          for s, n in zip(selects, names)):
+        return None, "its output columns are not spelled out (a SELECT * or a macro in the select list)"
+    return [n.lower() for n in names if n], None
+
+
+def run_model(rule, text):
+    """(findings, None) for a dbt model file, or (None, reason) when its columns cannot be told, in which case it is not judged."""
+    cols, reason = model_columns(text)
+    if cols is None:
+        return None, reason
+    missing = [c for c in rule.columns if c.lower() not in cols]
+    return ([f"dbt model: output columns missing: {', '.join(missing)}"] if missing else []), None

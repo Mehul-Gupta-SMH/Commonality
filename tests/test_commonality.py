@@ -153,6 +153,62 @@ class RuleTests(unittest.TestCase):
                     core.load_rules(d)
                 self.assertIn(msg, str(cm.exception))
 
+    # --- dbt dimension models (#22): a bare SELECT in a file the team lists in `dimension_models`
+    MODEL_OK = ("{{ config(materialized='table') }}\nSELECT c.id, c.name, now() AS effective_from, null AS effective_to, "
+                "true AS is_current FROM {{ ref('stg_customers') }} c")
+    MODEL_BAD = "SELECT id, name FROM {{ ref('stg_customers') }}"
+    MODEL_PATH = "models/marts/dim_customer.sql"
+
+    def model_root(self, setting='dimension_models = ["models/marts/dim_*.sql"]\n'):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        (Path(d.name) / "commonality.toml").write_text(setting)
+        return d.name
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_dbt_model_is_judged_on_its_output_columns(self):
+        root = self.model_root()
+        self.assertEqual(violations(self.MODEL_PATH, self.MODEL_BAD, root), {"data.scd2-dimensions"})
+        self.assertEqual(violations(self.MODEL_PATH, self.MODEL_OK, root), set())
+        cte = "{% set x = 1 %}\nWITH s AS (SELECT * FROM {{ source('a', 'b') }}) SELECT id, name FROM s"
+        self.assertEqual(violations(self.MODEL_PATH, cte, root), {"data.scd2-dimensions"})  # the final select list is judged
+        findings = [d for r, d in core.check_text(core.load_rules(root), self.MODEL_PATH, self.MODEL_BAD)]
+        self.assertEqual(findings, ["dbt model: output columns missing: effective_from, effective_to, is_current"])
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_dbt_models_are_off_until_listed_and_only_matching_paths_count(self):
+        self.assertEqual(violations(self.MODEL_PATH, self.MODEL_BAD, self.model_root("")), set())  # no setting: off
+        self.assertEqual(violations("models/staging/stg_customers.sql", self.MODEL_BAD, self.model_root()), set())  # not listed
+        self.assertEqual(violations("a/b/models/marts/dim_customer.sql", self.MODEL_BAD, self.model_root()), {"data.scd2-dimensions"})
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_dbt_model_it_cannot_read_is_not_judged_and_says_why(self):
+        root = self.model_root()
+        rules = core.load_rules(root)
+        for text, why in (("SELECT * FROM {{ ref('stg') }}", "not spelled out"),
+                          ("SELECT id, {{ dbt_utils.star(ref('stg')) }} FROM {{ ref('stg') }}", "not spelled out"),
+                          ("this is not sql at all (", "could not be")):
+            with self.subTest(text=text):
+                self.assertEqual(violations(self.MODEL_PATH, text, root), set())  # unjudged is not a violation
+                reasons = [reason for _, reason in core.unjudged_models(rules, self.MODEL_PATH, text)]
+                self.assertEqual(len(reasons), 1)
+                self.assertIn(why, reasons[0])
+        self.assertEqual(list(core.unjudged_models(rules, self.MODEL_PATH, self.MODEL_OK)), [])
+
+    def test_dbt_model_without_sqlglot_is_not_judged_and_says_so(self):
+        root = self.model_root()
+        with mock.patch.object(sql_checks, "sqlglot", None):
+            self.assertEqual(violations(self.MODEL_PATH, self.MODEL_BAD, root), set())
+            reasons = [reason for _, reason in core.unjudged_models(core.load_rules(root), self.MODEL_PATH, self.MODEL_BAD)]
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("sqlglot is not installed", reasons[0])
+
+    def test_dimension_models_must_be_a_list_of_globs(self):
+        for setting in ('dimension_models = "models/*.sql"\n', "dimension_models = [1]\n"):
+            with self.subTest(setting=setting), self.assertRaises(ValueError) as cm:
+                core.load_rules(self.model_root(setting))
+            self.assertIn("dimension_models must be a list of path globs", str(cm.exception))
+
     def test_scd2_leaves_views_and_other_tables_alone(self):
         # a view's columns come from a query; the history columns belong on the table underneath (deliberate, #19)
         for text in ("CREATE VIEW dim_customer AS SELECT 1;",
@@ -809,6 +865,38 @@ class ProjectTests(unittest.TestCase):
         code, out = self.check_base()
         self.assertEqual(code, 0)
         self.assertIn("notice: commonality.toml changed", out)
+
+    def test_check_prints_a_notice_for_a_dbt_model_it_cannot_judge_and_refuses_a_bad_one(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "commonality.toml").write_text('dimension_models = ["models/marts/dim_*.sql"]\n')
+        (self.root / "models" / "marts").mkdir(parents=True)
+        (self.root / "models" / "marts" / "dim_star.sql").write_text("SELECT * FROM {{ ref('stg') }}")
+        (self.root / "models" / "marts" / "dim_bad.sql").write_text("SELECT id FROM {{ ref('stg') }}")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        with redirect_stdout(io.StringIO()) as out:
+            code = self.run_in(cli.cmd_check, [])
+        text = out.getvalue()
+        if sql_checks.available():
+            self.assertEqual(code, 1)
+            self.assertIn("models/marts/dim_bad.sql: [block] data.scd2-dimensions", text)
+            self.assertIn("notice: models/marts/dim_star.sql is a dbt model for data.scd2-dimensions but is not checked: its output columns", text)
+            self.assertNotIn("dim_bad.sql is a dbt model", text)
+        else:
+            self.assertIn("is not checked: sqlglot is not installed", text)
+
+    @unittest.skipUnless(sql_checks.available(), "needs sqlglot (pip install commonality[sql])")
+    def test_pre_edit_refuses_a_dbt_model_without_the_history_columns(self):
+        (self.root / "commonality.toml").write_text('dimension_models = ["models/marts/dim_*.sql"]\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        path = str(self.root / "models" / "marts" / "dim_customer.sql")
+        code, msg = self.pre("Write", {"file_path": path, "content": "SELECT id, name FROM {{ ref('stg') }}"})
+        self.assertEqual(code, 2)
+        self.assertIn("data.scd2-dimensions", msg)
+        ok = "SELECT id, now() AS effective_from, null AS effective_to, true AS is_current FROM {{ ref('stg') }}"
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": ok})[0], 0)
 
     def test_built_in_refusal_text_does_not_tell_the_agent_to_disable_the_rule(self):
         for r in core.load_rules(self.root):
