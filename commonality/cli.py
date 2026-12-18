@@ -171,6 +171,14 @@ def cmd_check(args):
     if not sql_checks.available() and (needs := [r.id for r in rules if r.sql]):
         print(f"notice: sqlglot is not installed, so the SQL parser checks of {', '.join(needs)} are off and only their regexes "
               "run (a CREATE TABLE ... AS SELECT is not checked on its real columns). pip install commonality[sql] turns them on.")
+    for p in paths:
+        if any(r.sql and core.is_model(r, p) for r in rules):
+            try:
+                text = (Path(root) / p).read_text()
+            except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                continue
+            for r, reason in core.unjudged_models(rules, p, text):
+                print(f"notice: {p} is a dbt model for {r.id} but is not checked: {reason}.")
     for p, r, detail in _violations(root, rules, paths, item and item["kind"]):
         print(_fmt(p, r, detail))
         failed |= r.severity == "block"
