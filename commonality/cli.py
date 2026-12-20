@@ -27,6 +27,25 @@ HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { '
             '>&2; exit 2; }; ' + HOOK)
 
 
+SETTINGS = ".claude/settings.json"
+REQUIRED_TOOLS = {"Edit", "Write", "MultiEdit", "Bash"}
+
+
+def _settings_problem(text):
+    """None if a settings.json still runs `commonality hook` before and after Edit, Write, MultiEdit and Bash, else why not."""
+    try:
+        settings = json.loads(text)
+        if settings.get("disableAllHooks"):
+            return "disableAllHooks is set"
+        for event in ("PreToolUse", "PostToolUse"):
+            if not any(HOOK in h.get("command", "") and REQUIRED_TOOLS <= set(e.get("matcher", "").split("|"))
+                       for e in settings.get("hooks", {}).get(event, []) for h in e.get("hooks", [])):
+                return f"no {event} hook runs `commonality hook` on Edit, Write, MultiEdit and Bash"
+    except (ValueError, AttributeError, TypeError):
+        return "it is not a JSON settings file"
+    return None
+
+
 def _violations(root, rules, paths, kind=None):
     for p in paths:
         try:
@@ -140,6 +159,17 @@ def cmd_check(args):
         print(problem)
         failed = True
     item = core.load_work_item(root)
+    settings, reported = Path(root) / SETTINGS, False
+    if settings.exists() and HOOK in settings.read_text() and (why := _settings_problem(settings.read_text())):
+        print(f"{SETTINGS} runs commonality's hooks only in part: {why}. Run `commonality init`.")
+        failed = reported = True
+    if base and (was := _git(root, "show", f"{base}:{SETTINGS}")).returncode == 0 and _settings_problem(was.stdout) is None:
+        # the base runs commonality's hooks, so the branch may not stop them (a repo that never installed them is not asked to)
+        why = _settings_problem(settings.read_text()) if settings.exists() else "the file was removed"
+        if why and not reported:
+            print(f"{SETTINGS}: commonality's hooks were removed or weakened on this branch ({why}); {base} has them. "
+                  "Ask the user: only a person should do that.")
+            failed = True
     if base and (notes := _overlay_changes(root, base)):  # a notice, not a failure: a person reviews this in the PR
         print(f"notice: {core.OVERLAY} changed on this branch relative to {base}; a person should review it (an agent should not make these changes on its own):")
         print("\n".join("  - " + n for n in notes))
@@ -349,6 +379,14 @@ def _bash_hook(payload, cwd):
     rules = core.load_rules(root)
     kind = item and item["kind"]
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
+    if SETTINGS in toprel:  # a command rewrote the settings file: did it keep commonality's hooks?
+        was = _git(top, "show", f"{before['head']}:{toprel[SETTINGS]}") if before["head"] else None
+        try:
+            now_text = (Path(root) / SETTINGS).read_text()
+        except OSError:
+            now_text = ""
+        if was is not None and was.returncode == 0 and _settings_problem(was.stdout) is None and (why := _settings_problem(now_text)):
+            lines.append(f"{SETTINGS}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
     found = list(_violations(root, rules, changed, kind))
     old = set()  # (file, rule id) the file already violated before the command, and not by more findings now
     for p in changed:
@@ -460,6 +498,15 @@ def _hook(payload):
         rules = core.load_rules(root)
         blocked = []
         for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd):
+            if p == SETTINGS and (problem := _settings_problem(text)):
+                try:
+                    had = _settings_problem((Path(root) / p).read_text()) is None
+                except OSError:
+                    had = False
+                if had:  # the file runs commonality's hooks now and this edit would stop that
+                    print(f"Edit not applied: it would stop {SETTINGS} from running commonality's hooks ({problem}). "
+                          "Stop and ask the user: only a person should remove them.", file=sys.stderr)
+                    return 2
             snap = _edit_snapshot(root, p)
             found = list(core.check_text(rules, p, text, kind))
             try:
