@@ -898,6 +898,96 @@ class ProjectTests(unittest.TestCase):
         ok = "SELECT id, now() AS effective_from, null AS effective_to, true AS is_current FROM {{ ref('stg') }}"
         self.assertEqual(self.pre("Write", {"file_path": path, "content": ok})[0], 0)
 
+    # --- the hooks cannot be removed from .claude/settings.json without anyone noticing (#38)
+    def settings_with(self, **change):
+        f = self.root / ".claude" / "settings.json"
+        data = json.loads(f.read_text())
+        data.update(change)
+        return str(f), json.dumps(data, indent=2)
+
+    def test_pre_edit_refuses_a_settings_file_without_commonalitys_hooks(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        path = str(self.root / ".claude" / "settings.json")
+        for content, why in ((json.dumps({"permissions": {}}), "PreToolUse"),
+                             (self.settings_with(disableAllHooks=True)[1], "disableAllHooks"),
+                             ("not json {", "not a JSON settings file")):
+            with self.subTest(why=why):
+                code, msg = self.pre("Write", {"file_path": path, "content": content})
+                self.assertEqual(code, 2)
+                self.assertIn("ask the user", msg)
+                self.assertIn(why, msg)
+        data = json.loads((self.root / ".claude" / "settings.json").read_text())
+        del data["hooks"]["PostToolUse"]
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": json.dumps(data)})[0], 2)
+
+    def test_pre_edit_allows_other_settings_and_a_file_that_had_no_hooks(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        path, content = self.settings_with(permissions={"allow": ["Bash(ls)"]}, env={"X": "1"})
+        self.assertEqual(self.pre("Write", {"file_path": path, "content": content})[0], 0)
+
+    def test_check_fails_when_a_branch_removes_the_hooks_the_base_has(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "work")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)  # nothing changed
+        (self.root / ".claude" / "settings.json").write_text("{}")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "drop the hooks")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+        self.assertIn("hooks were removed or weakened on this branch", out.getvalue())
+        (self.root / ".claude" / "settings.json").unlink()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "delete the file")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+        self.assertIn("the file was removed", out.getvalue())
+
+    def test_check_does_not_ask_a_repo_that_never_installed_the_hooks(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        (self.root / ".claude" / "settings.json").write_text('{"permissions": {}}')  # CI-only use: the hooks are not installed
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "-b", "work")
+        (self.root / ".claude" / "settings.json").write_text('{"permissions": {"allow": []}}')
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change a setting")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 0)
+
+    def test_check_fails_on_a_settings_file_with_only_some_of_the_hooks(self):
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        f = self.root / ".claude" / "settings.json"
+        data = json.loads(f.read_text())
+        del data["hooks"]["PostToolUse"]
+        f.write_text(json.dumps(data))
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, []), 1)
+        self.assertIn("only in part", out.getvalue())
+        self.assertIn("PostToolUse", out.getvalue())
+
+    def test_a_shell_command_that_rewrites_the_settings_file_without_the_hooks_is_flagged(self):
+        self.shell_repo()
+        (self.root / ".claude" / "settings.json").exists() or self.fail("init should have written it")
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / ".claude" / "settings.json").write_text("{}")
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("stopped it from running commonality's hooks", msg)
+        self.assertIn("ask the user", msg)
+
     def test_built_in_refusal_text_does_not_tell_the_agent_to_disable_the_rule(self):
         for r in core.load_rules(self.root):
             self.assertNotIn("disable", r.message.lower(), r.id)
