@@ -751,6 +751,70 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(cli.cmd_hook(), 0)
         self.assertIn("already in the file before this command", out.getvalue())
 
+    # --- the shell hook also sees git-ignored files a rule applies to (#37)
+    def ignoring_repo(self):
+        self.git("init", "-q", "-b", "main")
+        (self.root / ".gitignore").write_text("scratch/\ntarget/\nnode_modules/\n")
+        (self.root / "README.md").write_text("x")
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def test_shell_command_writing_a_bad_file_to_an_ignored_path_is_caught(self):
+        self.ignoring_repo()
+        (self.root / "scratch").mkdir()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "scratch" / "dim.sql").write_text(BAD_DIM)
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("scratch/dim.sql", msg)
+        self.assertIn("data.scd2-dimensions", msg)
+
+    def test_a_generator_writing_to_an_ignored_target_directory_is_caught(self):
+        self.ignoring_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "target" / "compiled").mkdir(parents=True)
+        (self.root / "target" / "compiled" / "dim_x.sql").write_text(BAD_DIM)
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("target/compiled/dim_x.sql", msg)
+
+    def test_ignored_files_a_rule_does_not_apply_to_or_that_did_not_change_are_left_alone(self):
+        self.ignoring_repo()
+        (self.root / "scratch").mkdir()
+        (self.root / "scratch" / "dim.sql").write_text(BAD_DIM)  # already there and already violating
+        (self.root / "scratch" / "notes.txt").write_text("CREATE TABLE dim_x (id INT);")
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "scratch" / "notes.txt").write_text("changed")  # no rule applies to .txt
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # and the unchanged violating .sql is not blamed
+
+    def test_a_command_that_touches_an_already_violating_ignored_file_is_not_refused(self):
+        self.ignoring_repo()
+        (self.root / "scratch").mkdir()
+        (self.root / "scratch" / "dim.sql").write_text(BAD_DIM)
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "scratch" / "dim.sql").write_text(BAD_DIM + "\n-- x\n")
+        self.assertEqual(self.bash("PostToolUse")[0], 0)  # same rule as for any file already violating (#29)
+
+    def test_ignored_scan_skips_heavy_directories_big_files_and_stops_at_a_cap(self):
+        self.ignoring_repo()
+        (self.root / "node_modules" / "pkg").mkdir(parents=True)
+        (self.root / "node_modules" / "pkg" / "dim.sql").write_text(BAD_DIM)  # a heavy directory is not entered
+        (self.root / "scratch").mkdir()
+        for i in range(5):
+            (self.root / "scratch" / f"d{i}.sql").write_text(BAD_DIM)
+        (self.root / "scratch" / "big.sql").write_text(BAD_DIM + "-- " + "x" * 2000)
+        top = str(self.root)
+        seen = cli._ignored_files(top, {"*.sql"})
+        self.assertFalse(any(p.startswith("node_modules/") for p in seen), seen)
+        self.assertEqual(len(seen), 6)
+        with mock.patch.object(cli, "MAX_IGNORED_FILES", 2):
+            self.assertEqual(len(cli._ignored_files(top, {"*.sql"})), 2)
+        with mock.patch.object(cli, "MAX_IGNORED_BYTES", 1000):
+            self.assertNotIn("scratch/big.sql", cli._ignored_files(top, {"*.sql"}))
+        self.assertEqual(cli._ignored_files(top, set()), {})
+
     def test_shell_command_is_checked_against_the_work_item_scope(self):
         self.shell_repo()
         self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')

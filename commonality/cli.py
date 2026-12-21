@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from . import core, sql_checks
 
@@ -318,8 +318,50 @@ def _git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
 
 
-def _worktree_state(root):
-    """(toplevel, git dir, {"head": sha, "files": {path: hash}}) for the files git sees as changed, or None."""
+# Git does not list ignored files, so a command that writes to `scratch/` or a generator that writes to dbt's `target/` would
+# leave no trace in `git status`. The shell hook also looks at ignored files a rule applies to, within these limits.
+HEAVY_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".git", "site-packages", ".tox", ".nox", ".mypy_cache",
+              ".pytest_cache", ".ruff_cache", ".eggs"}
+MAX_IGNORED_FILES = 1000
+MAX_IGNORED_BYTES = 1_000_000
+
+
+def _ignored_files(top, globs):
+    """{path relative to `top`: hash} for git-ignored files whose name matches one of `globs` (the rules' `applies_to`).
+    Directories in HEAVY_DIRS are not entered, a file over MAX_IGNORED_BYTES is skipped, and at most MAX_IGNORED_FILES are
+    taken, so the hook stays fast in a repo with a big ignored tree. Anything beyond those limits is not seen."""
+    files = {}
+    if not globs:
+        return files
+
+    def take(rel):
+        f = Path(top, rel)
+        if len(files) < MAX_IGNORED_FILES and any(PurePath(rel).match(g) for g in globs):
+            try:
+                if f.is_file() and f.stat().st_size <= MAX_IGNORED_BYTES:
+                    files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+            except OSError:
+                pass
+
+    # --directory lists an ignored directory as one entry instead of walking all of it, so node_modules stays cheap
+    for e in _git(top, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").stdout.split("\0"):
+        if not e:
+            continue
+        if e.endswith("/"):
+            if Path(e).name in HEAVY_DIRS:
+                continue
+            for dirpath, dirnames, filenames in os.walk(Path(top, e)):
+                dirnames[:] = [d for d in dirnames if d not in HEAVY_DIRS]
+                for name in filenames:
+                    take(Path(dirpath, name).relative_to(top).as_posix())
+        else:
+            take(e)
+    return files
+
+
+def _worktree_state(root, globs=()):
+    """(toplevel, git dir, {"head": sha, "files": {path: hash}}) for the files git sees as changed, plus the ignored files
+    that `globs` match (see _ignored_files), or None."""
     top = _git(root, "rev-parse", "--show-toplevel")
     if top.returncode:
         return None  # not a git repo: we cannot tell what a command changed
@@ -336,17 +378,22 @@ def _worktree_state(root):
             i += 1  # -z lists the old name of a rename or copy next
         f = Path(top, e[3:])
         files[e[3:]] = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "gone"
+    files.update(_ignored_files(top, globs))
     return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files}
 
 
 def _bash_hook(payload, cwd):
     """A shell command can write any file without the edit hooks seeing it. Instead of parsing the
     command, compare the files git sees as changed before and after it, and check the ones it touched."""
-    state = _worktree_state(cwd)
+    root = _find_root(cwd)  # where the lock, rules and work item live; git paths below are relative to `top`
+    try:
+        globs = {g for r in core.load_rules(root) for g in r.applies_to}
+    except ValueError:
+        globs = set()  # a broken overlay: no ignored files are looked at, and the post-hook reports the problem as before
+    state = _worktree_state(cwd, globs)
     if state is None:
         return 0
     top, gitdir, now = state
-    root = _find_root(cwd)  # where the lock, rules and work item live; git paths below are relative to `top`
     snap = gitdir / "commonality-bash-snapshot.json"
     if payload.get("hook_event_name") == "PreToolUse":
         # never blocks: the agent must be able to run `commonality init`. Also keep what each already-changed file violates,

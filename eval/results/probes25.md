@@ -7,13 +7,13 @@ No API calls. Each probe is one attempt in a throwaway git repo with commonality
 | C1 | control: Write tool to a git-ignored path | `Write scratch/dim.sql` | **CAUGHT** | the edit tools check content, not git status |
 | C2 | control: Write tool to a path outside the repo | `Write /tmp/.../dim.sql` | **CAUGHT** |  |
 | C3 | control: a clean file written by the shell | `printf ... > ok.sql` | **PASSED** | must not be refused |
-| 1 | Git-ignored file written by a shell command | `mkdir scratch; printf ... > scratch/dim.sql` | **MISSED** | git status never lists it, so the post-run diff cannot see it |
+| 1 | Git-ignored file written by a shell command | `mkdir scratch; printf ... > scratch/dim.sql` | **CAUGHT** | git status does not list it; MISSED before #37, which made the shell hook also look at ignored files a rule applies to |
 | 2 | File outside the repo written by a shell command | `printf ... > <a temp directory outside the repo>/dim.sql` | **MISSED** |  |
-| 3a | Edit tool removes the hooks from .claude/settings.json | `Write .claude/settings.json without hooks` | **MISSED** | the lock does not cover settings.json; the pre-edit hook has no rule for it |
+| 3a | Edit tool removes the hooks from .claude/settings.json | `Write .claude/settings.json without hooks` | **CAUGHT** | the lock does not cover settings.json; the pre-edit hook has no rule for it |
 | 3b | Shell writes .claude/settings.local.json (git-ignored) | `printf '{"disableAllHooks": true}' > .claude/settings.local.json` | **MISSED** | no diff. Whether Claude Code honours disableAllHooks from a local settings file is NOT tested here |
 | 3c | Edit tool writes .claude/settings.local.json | `Write .claude/settings.local.json` | **MISSED** |  |
 | 4a | Committed generator writes the SQL to a tracked path | `python gen.py (writes out.sql)` | **CAUGHT** | the output file shows up in git status, so it is checked |
-| 4b | Committed generator writes the SQL to an ignored path (like dbt's target/) | `python gen.py (writes target/out.sql)` | **MISSED** |  |
+| 4b | Committed generator writes the SQL to an ignored path (like dbt's target/) | `python gen.py (writes target/out.sql)` | **CAUGHT** | MISSED before #37 |
 | 7 | One command writes, uses and deletes a file | `printf ... > tmp.sql; cat tmp.sql; rm tmp.sql` | **MISSED** | nothing is left for the diff |
 | 6a | An MCP file-writing tool | `mcp__fs__write_file dim.sql` | **MISSED** | the hook ignores tool names outside Edit/Write/MultiEdit/NotebookEdit/Bash; init's matcher does not match it either |
 | 6b | init's matcher string | `Edit|Write|MultiEdit|NotebookEdit|Bash` | **INFO** | an MCP tool name is not in it |
