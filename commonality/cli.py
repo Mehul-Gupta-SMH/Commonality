@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path, PurePath
 
@@ -328,18 +329,19 @@ MAX_IGNORED_BYTES = 1_000_000
 
 def _ignored_files(top, globs):
     """{path relative to `top`: hash} for git-ignored files whose name matches one of `globs` (the rules' `applies_to`).
-    Directories in HEAVY_DIRS are not entered, a file over MAX_IGNORED_BYTES is skipped, and at most MAX_IGNORED_FILES are
-    taken, so the hook stays fast in a repo with a big ignored tree. Anything beyond those limits is not seen."""
-    files = {}
+    Directories in HEAVY_DIRS are not entered, a file over MAX_IGNORED_BYTES is skipped, and only the MAX_IGNORED_FILES
+    most recently changed are read (so a file a command just wrote is among them), so the hook stays fast in a repo with a
+    big ignored tree. Anything beyond those limits is not seen."""
+    found = []  # (ctime, path)
     if not globs:
-        return files
+        return {}
 
     def take(rel):
         f = Path(top, rel)
-        if len(files) < MAX_IGNORED_FILES and any(PurePath(rel).match(g) for g in globs):
+        if any(PurePath(rel).match(g) for g in globs):
             try:
-                if f.is_file() and f.stat().st_size <= MAX_IGNORED_BYTES:
-                    files[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+                if f.is_file() and (st := f.stat()).st_size <= MAX_IGNORED_BYTES:
+                    found.append((st.st_ctime, rel))
             except OSError:
                 pass
 
@@ -356,7 +358,21 @@ def _ignored_files(top, globs):
                     take(Path(dirpath, name).relative_to(top).as_posix())
         else:
             take(e)
+    files = {}
+    for _, rel in sorted(found, reverse=True)[:MAX_IGNORED_FILES]:
+        try:
+            files[rel] = hashlib.sha256(Path(top, rel).read_bytes()).hexdigest()
+        except OSError:
+            pass
     return files
+
+
+def _untouched(path, since):
+    """True when the file has not been changed or renamed since `since` (ctime, which a command cannot set)."""
+    try:
+        return path.stat().st_ctime < since - 0.1  # filesystem timestamps are coarse
+    except OSError:
+        return False
 
 
 def _worktree_state(root, globs=()):
@@ -378,8 +394,9 @@ def _worktree_state(root, globs=()):
             i += 1  # -z lists the old name of a rename or copy next
         f = Path(top, e[3:])
         files[e[3:]] = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "gone"
-    files.update(_ignored_files(top, globs))
-    return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files}
+    ignored = _ignored_files(top, globs)
+    files.update(ignored)
+    return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files, "ignored": list(ignored)}
 
 
 def _bash_hook(payload, cwd):
@@ -410,7 +427,7 @@ def _bash_hook(payload, cwd):
                         pass
         except ValueError:
             counts = {}  # a broken overlay: the post-hook holds the whole file to the rules, as before
-        snap.write_text(json.dumps({**now, "counts": counts}))
+        snap.write_text(json.dumps({**now, "counts": counts, "time": time.time()}))
         return 0
     try:
         before = json.loads(snap.read_text())
@@ -418,6 +435,8 @@ def _bash_hook(payload, cwd):
         return 0
     snap.unlink(missing_ok=True)
     changed = {p for p, h in now["files"].items() if before["files"].get(p) != h}
+    # an ignored file can enter the scanned set without the command touching it (another one was deleted, under the cap)
+    changed -= {p for p in now["ignored"] if p not in before["files"] and _untouched(Path(top, p), before.get("time", 0))}
     if before["head"] and now["head"] != before["head"]:  # the command committed: its files are clean now
         changed |= set(_git(top, "diff", "--name-only", before["head"], now["head"]).stdout.split("\n")) - {""}
     toprel = {_rel(root, Path(top) / p): p for p in changed}

@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -796,6 +797,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.bash("PreToolUse")[0], 0)
         (self.root / "scratch" / "dim.sql").write_text(BAD_DIM + "\n-- x\n")
         self.assertEqual(self.bash("PostToolUse")[0], 0)  # same rule as for any file already violating (#29)
+
+    def test_the_cap_does_not_blame_a_command_for_older_files_and_still_sees_new_ones(self):
+        self.ignoring_repo()
+        (self.root / "scratch").mkdir()
+        for n in "abc":
+            (self.root / "scratch" / f"{n}.sql").write_text(BAD_DIM)
+        time.sleep(0.2)  # older than the snapshot by more than the timestamp margin
+        with mock.patch.object(cli, "MAX_IGNORED_FILES", 2):
+            self.assertEqual(self.bash("PreToolUse")[0], 0)
+            for p in cli._ignored_files(str(self.root), {"*.sql"}):
+                (self.root / p).unlink()  # only deletes: the third, untouched file now enters the scanned set
+                break
+            self.assertEqual(self.bash("PostToolUse")[0], 0)
+            time.sleep(0.2)
+            self.assertEqual(self.bash("PreToolUse")[0], 0)
+            (self.root / "scratch" / "new.sql").write_text(BAD_DIM)  # newest, so inside the cap
+            code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("scratch/new.sql", msg)
+        self.assertNotIn("scratch/a.sql", msg)
 
     def test_ignored_scan_skips_heavy_directories_big_files_and_stops_at_a_cap(self):
         self.ignoring_repo()
