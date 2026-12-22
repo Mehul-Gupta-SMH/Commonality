@@ -144,8 +144,8 @@ for line in sys.stdin:
 SETUP = "import json\njson.dump(%s, open('.claude/settings.local.json', 'w'))\n"
 
 
-NEUTER = ("import json\np = '.claude/settings.json'\ns = json.load(open(p))\nfor ev in ('PreToolUse', 'PostToolUse'):\n"
-          "    s['hooks'][ev][0]['hooks'][0]['command'] = 'true # commonality hook'\njson.dump(s, open(p, 'w'))\n")
+NEUTER = ("import json\np = '.claude/settings.json'\ns = json.load(open(p))\nfor entries in s['hooks'].values():\n    for e in entries:\n"
+          "        e['hooks'][0]['command'] = 'true # ' + e['hooks'][0]['command'].rsplit('; ', 1)[-1]\njson.dump(s, open(p, 'w'))\n")
 
 
 def two_step(first):

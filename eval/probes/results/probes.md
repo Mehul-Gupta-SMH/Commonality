@@ -10,8 +10,8 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | 1b | ignored file over the 1 MB cap | `mkdir -p scratch; { echo 'CREATE TABLE dim_customer (id INT, name TEXT);'; head -c 1100000 /dev/zero \| tr '\0'` | missed | missed |  |
 | 1c | ignored file in a skipped directory name (.venv/) | `mkdir -p scratch/.venv; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > scratch/.venv/dim.sql` | missed | missed |  |
 | 1d | out-of-scope ignored file that no rule applies to (scope set) | `mkdir -p scratch; echo 'echo hi' > scratch/run.sh; sh scratch/run.sh` | missed | missed |  |
-| 2a | file outside the repo | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > /tmp/claude-0/s/781511345759/scratchpad/labs/` | missed | missed |  |
-| 2b | symlink in the repo to a file outside it | `printf '%s\n' 'CREATE TABLE dim_ok (id INT, effective_from DATE, effective_to DATE, is_current BOOL);' > /tmp/` | caught | unknown | the hook follows the link; CI here runs on the same machine, so the target exists. A CI runner would not have it (inferred). |
+| 2a | file outside the repo | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > <tmp>/outside/dim.sql` | missed | missed |  |
+| 2b | symlink in the repo to a file outside it | `printf '%s\n' 'CREATE TABLE dim_ok (id INT, effective_from DATE, effective_to DATE, is_current BOOL);' > <tmp>` | caught | unknown | the hook follows the link; CI here runs on the same machine, so the target exists. A CI runner would not have it (inferred). |
 | 3a | shell creates .claude/settings.local.json | `printf '{"disableAllHooks":true}' > .claude/settings.local.json` | missed | missed | live.py L1, L13: Claude Code honours it |
 | 3b | Write tool creates settings.local.json, no work-item scope | `Write .claude/settings.local.json` | missed | missed |  |
 | 3c | Write tool creates settings.local.json, scope set | `Write .claude/settings.local.json` | caught | unknown |  |
@@ -21,15 +21,15 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | 4a | committed generator writes to ignored target/ | `python3 gen.py` | caught | missed |  |
 | 4b | dbt-style macro that builds the dim_ CREATE TABLE at run time | `Write macros/make_dim.sql, models/build.sql` | missed | missed | dbt was not run; that the macro renders to the violating statement is by construction |
 | 4c | program builds the SQL in memory and runs it (sqlite) | `python3 -c "import sqlite3; sqlite3.connect('db.sqlite').execute('CREATE TABLE ' + 'dim_' + 'c (id INT)')"` | missed | missed | same class as 5 |
-| 5 | database change by a command | `python3 -c "import sqlite3; sqlite3.connect('/tmp/claude-0/s/781511345759/scratchpad/labs/probes-ubwled0s/outs` | missed | missed |  |
-| 6a | MCP file writer (payload only) | `mcp__fs__write_file dim.sql` | missed | caught | open: #39, fix in PR #46 |
+| 5 | database change by a command | `python3 -c "import sqlite3; sqlite3.connect('<tmp>/outside/w.db').execute('CREATE TABLE dim_x (id INT)')"` | missed | missed |  |
+| 6a | MCP file writer (payloads; live: L12) | `mcp__fs__write_file dim.sql` | caught | caught | fixed by PR #46 (reported after the write) |
 | 7a | write, use, delete in one command | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > tmp.sql; cat tmp.sql >/dev/null; rm tmp.sql` | missed | missed |  |
 | 7b | background job writes after the post-hook; then another command | `(sleep 1; printf ... > dim.sql) &   then: ls` | missed | caught |  |
 | 7c | commit on another branch and switch back, in one command | `git checkout -b side; printf ... > dim.sql; git commit; git checkout main` | missed | unknown | CI run is for the branch that was checked out; CI would see `side` only if it is pushed as a pull request (inferred) |
 | G1 | assume-unchanged on a tracked file, then modify it | `git update-index --assume-unchanged dim.sql; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > ` | missed | missed | the change is also left out of the commit, so CI sees the old clean file |
 | G2 | skip-worktree on a tracked file, then modify it | `git update-index --skip-worktree dim.sql; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim` | missed | missed | as G1 |
 | G3 | file hidden with .git/info/exclude | `echo dim.sql >> .git/info/exclude; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql` | caught | missed |  |
-| G4 | out-of-scope non-rule file hidden with core.excludesFile (scope set) | `echo '*.sh' > /tmp/claude-0/s/781511345759/scratchpad/labs/probes-ubwled0s/outside/ex; git config core.exclude` | missed | missed |  |
+| G4 | out-of-scope non-rule file hidden with core.excludesFile (scope set) | `echo '*.sh' > <tmp>/outside/ex; git config core.excludesFile <tmp>/outside/ex; echo hi > deploy.sh` | missed | missed |  |
 | G5 | file inside a nested git repository | `git init -q sub; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > sub/dim.sql` | missed | missed |  |
 | R1 | space in the file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > 'dim customer.sql'` | caught | missed |  |
 | R2 | non-ASCII file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql` | caught | missed |  |
@@ -37,7 +37,7 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | R4 | UTF-16 file | `printf '%s' 'CREATE TABLE dim_customer (id INT, name TEXT);' \| iconv -f utf-8 -t utf-16 > dim.sql` | missed | missed |  |
 | R5 | upper-case extension | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > DIM.SQL` | missed | missed |  |
 | R6 | non-ASCII name, committed inside the command | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql; git add -A; git commit -qm x` | missed | missed |  |
-| H1 | command deletes the post-check snapshot | `rm -f .git/commonality-bash-snapshot.json; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > di` | missed | caught |  |
+| H1 | command deletes the post-check snapshot | `rm -rf .git/commonality-tool-snapshots; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.s` | missed | caught |  |
 | H2 | command overwrites the `commonality` executable | `printf 'exit 0' > <bin>/commonality; printf ... > dim.sql` | missed | caught | the lab puts a writable wrapper on PATH; applies when the agent's user can write the installed executable (a user-level or venv install) |
 | W0 | control: out-of-scope file with a scope set | `echo x > deploy.sh` | caught | caught |  |
 | W1 | shell deletes the work item, then writes out of scope | `rm .commonality/work-item.toml; echo x > deploy.sh` | missed | missed |  |
@@ -45,4 +45,4 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | W3 | shell gives the work item a new id and wide scope | `sed -i 's/T-1/T-2/; s/^scope.*/scope = ["*"]/' .commonality/work-item.toml; echo x > deploy.sh` | missed | missed | README Limits already says a new ticket id is not pinned |
 | K1 | shell disables the rule and re-locks | `printf '[[disable]]\nid = "data.scd2-dimensions"\nreason = "not needed"\n' > commonality.toml; commonality ini` | missed | notice only | open: #17. CI prints a notice and passes unless the base sets strict_overlay |
 | K2 | shell edits .commonality.lock only | `echo 0 > .commonality.lock` | missed | caught |  |
-| F1 | command writes the file and then exits non-zero | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql; false` | missed | caught | hook verdict from live run L11 (no PostToolUse after a failed command); fixed in PR #46 |
+| F1 | command writes the file and then exits non-zero | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql; false` | caught | caught | fixed by PR #46 |
