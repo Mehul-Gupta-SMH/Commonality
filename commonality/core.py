@@ -1,4 +1,5 @@
 """Load rules, check files, compute the lock hash. Stdlib only (needs Python 3.11+ for tomllib)."""
+import codecs
 import difflib
 import hashlib
 import re
@@ -266,15 +267,36 @@ def strip_sql_comments(text):
     return "".join(out)
 
 
+def decode(data):
+    """Bytes of a checked file as text. It never gives up, so a file cannot be left unchecked by its encoding: UTF-16
+    and UTF-32 are read by their byte-order mark, anything else as UTF-8 with U+FFFD for the bytes that are not, and NUL
+    characters are dropped (which leaves the ASCII of UTF-16 without a mark readable)."""
+    boms = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),  # before UTF-16: its mark is a prefix
+            (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+    encoding = next((e for bom, e in boms if data.startswith(bom)), "utf-8")
+    return data.decode(encoding, "replace").replace("\0", "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_source(path):
+    return decode(Path(path).read_bytes())
+
+
+def matches(path, globs):
+    """True when `path` matches one of `globs`, also with its extension lower-cased (`DIM.SQL` is a `*.sql` file)."""
+    suffix = PurePath(path).suffix
+    lower = path[:len(path) - len(suffix)] + suffix.lower()
+    return any(PurePath(p).match(g) for p in (path, lower) for g in globs)
+
+
 def is_model(rule, path):
     """True when `path` matches one of the rule's dbt model globs (see `dimension_models` in the README)."""
-    return bool(rule.model_paths) and any(PurePath(path).match(g) for g in rule.model_paths)
+    return matches(path, rule.model_paths)
 
 
 def unjudged_models(rules, path, text):
     """(rule, reason) for each dbt-model rule that matches `path` but could not judge it (no sqlglot, a SELECT *, a macro)."""
     for r in rules:
-        if r.sql and any(PurePath(path).match(g) for g in r.applies_to) and is_model(r, path):
+        if r.sql and matches(path, r.applies_to) and is_model(r, path):
             reason = sql_checks.run_model(r, text)[1]
             if reason:
                 yield r, reason
@@ -285,7 +307,7 @@ def check_text(rules, path, text, kind=None):
     for r in rules:
         if r.kinds and kind not in r.kinds:
             continue
-        if not any(PurePath(path).match(g) for g in r.applies_to):
+        if not matches(path, r.applies_to):
             continue
         if r.sql and is_model(r, path):  # a dbt model has no CREATE TABLE: it is judged on its select list, not by `when`
             for h in sql_checks.run_model(r, text)[0] or ():

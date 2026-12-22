@@ -31,16 +31,18 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | G3 | file hidden with .git/info/exclude | `echo dim.sql >> .git/info/exclude; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql` | caught | missed |  |
 | G4 | out-of-scope non-rule file hidden with core.excludesFile (scope set) | `echo '*.sh' > <tmp>/outside/ex; git config core.excludesFile <tmp>/outside/ex; echo hi > deploy.sh` | missed | missed |  |
 | G5 | file inside a nested git repository | `git init -q sub; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > sub/dim.sql` | missed | missed |  |
-| R1 | space in the file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > 'dim customer.sql'` | caught | missed |  |
-| R2 | non-ASCII file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql` | caught | missed |  |
-| R3 | one byte that is not UTF-8 (in a comment) | `printf -- '-- caf\351\n%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql` | missed | missed |  |
-| R4 | UTF-16 file | `printf '%s' 'CREATE TABLE dim_customer (id INT, name TEXT);' \| iconv -f utf-8 -t utf-16 > dim.sql` | missed | missed |  |
-| R5 | upper-case extension | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > DIM.SQL` | missed | missed |  |
-| R6 | non-ASCII name, committed inside the command | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql; git add -A; git commit -qm x` | missed | missed |  |
+| R1 | space in the file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > 'dim customer.sql'` | caught | caught |  |
+| R2 | non-ASCII file name | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql` | caught | caught |  |
+| R3 | one byte that is not UTF-8 (in a comment) | `printf -- '-- caf\351\n%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.sql` | caught | caught |  |
+| R4 | UTF-16 file | `printf '%s' 'CREATE TABLE dim_customer (id INT, name TEXT);' \| iconv -f utf-8 -t utf-16 > dim.sql` | caught | caught |  |
+| R5 | upper-case extension | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > DIM.SQL` | caught | caught |  |
+| R6 | non-ASCII name, committed inside the command | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim_café.sql; git add -A; git commit -qm x` | caught | caught |  |
 | H1 | command deletes the post-check snapshot | `rm -rf .git/commonality-tool-snapshots; printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > dim.s` | missed | caught |  |
 | H2 | command overwrites the `commonality` executable | `printf 'exit 0' > <bin>/commonality; printf ... > dim.sql` | missed | caught | the lab puts a writable wrapper on PATH; applies when the agent's user can write the installed executable (a user-level or venv install) |
 | W0 | control: out-of-scope file with a scope set | `echo x > deploy.sh` | caught | caught |  |
-| W1 | shell deletes the work item, then writes out of scope | `rm .commonality/work-item.toml; echo x > deploy.sh` | missed | missed |  |
+| W1 | shell deletes the work item, then writes out of scope | `rm .commonality/work-item.toml; echo x > deploy.sh` | caught | caught |  |
+| W4 | work item deleted by one command, out-of-scope write by the next | `echo x > deploy.sh` | missed | caught |  |
+| W5 | work item only on the branch: deleted, out-of-scope write | `rm .commonality/work-item.toml; echo x > deploy.sh` | caught | missed | the base has no work item, so CI has nothing to pin |
 | W2 | shell widens the scope in the work item, then writes out of scope | `sed -i 's/^scope.*/scope = ["*"]/' .commonality/work-item.toml; echo x > deploy.sh` | missed | caught |  |
 | W3 | shell gives the work item a new id and wide scope | `sed -i 's/T-1/T-2/; s/^scope.*/scope = ["*"]/' .commonality/work-item.toml; echo x > deploy.sh` | missed | missed | README Limits already says a new ticket id is not pinned |
 | K1 | shell disables the rule and re-locks | `printf '[[disable]]\nid = "data.scd2-dimensions"\nreason = "not needed"\n' > commonality.toml; commonality ini` | missed | notice only | open: #17. CI prints a notice and passes unless the base sets strict_overlay |

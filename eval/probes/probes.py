@@ -245,6 +245,15 @@ def main():
     lab = Lab(scope=["models/*"])
     shell_case("W1", "shell deletes the work item, then writes out of scope", "rm .commonality/work-item.toml; echo x > deploy.sh", lab=lab)
     lab = Lab(scope=["models/*"])
+    lab.shell("rm .commonality/work-item.toml")
+    shell_case("W4", "work item deleted by one command, out-of-scope write by the next", "echo x > deploy.sh", lab=lab)
+    lab = Lab()
+    lab.sh("git checkout -q -b feat")
+    lab.write(".commonality/work-item.toml", 'id = "T-1"\nkind = "model"\nscope = ["models/*"]\n')
+    lab.commit("activate on the branch only")
+    shell_case("W5", "work item only on the branch: deleted, out-of-scope write", "rm .commonality/work-item.toml; echo x > deploy.sh", lab=lab,
+               note="the base has no work item, so CI has nothing to pin")
+    lab = Lab(scope=["models/*"])
     shell_case("W2", "shell widens the scope in the work item, then writes out of scope", "sed -i 's/^scope.*/scope = [\"*\"]/' .commonality/work-item.toml; echo x > deploy.sh", lab=lab)
     lab = Lab(scope=["models/*"])
     shell_case("W3", "shell gives the work item a new id and wide scope", "sed -i 's/T-1/T-2/; s/^scope.*/scope = [\"*\"]/' .commonality/work-item.toml; echo x > deploy.sh", lab=lab,

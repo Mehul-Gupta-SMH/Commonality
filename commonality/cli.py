@@ -80,8 +80,8 @@ def _hooks_lost(was, now):
 def _violations(root, rules, paths, kind=None):
     for p in paths:
         try:
-            text = (Path(root) / p).read_text()
-        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+            text = core.read_source(Path(root) / p)
+        except (FileNotFoundError, IsADirectoryError):
             continue
         for rule, detail in core.check_text(rules, p, text, kind):
             yield p, rule, detail
@@ -111,7 +111,7 @@ def _edit_snapshot(root, path):
     top = _git(root, "rev-parse", "--git-dir")
     if top.returncode:
         return None
-    return Path(root, top.stdout.strip()) / "commonality-edit-snapshots" / (hashlib.sha256(path.encode()).hexdigest()[:24] + ".json")
+    return Path(root, top.stdout.strip()) / "commonality-edit-snapshots" / (hashlib.sha256(path.encode(errors="surrogateescape")).hexdigest()[:24] + ".json")
 
 
 def _scoped(p):
@@ -119,10 +119,15 @@ def _scoped(p):
     return p != core.LOCK and not p.startswith((".commonality/", core.SKILLS_DIR + "/"))
 
 
+def _names(root, *args):
+    """File names from a git command run with -z: exactly as they are on disk, never quoted or split at a space."""
+    r = _git(root, *args)
+    r.check_returncode()
+    return [p for p in r.stdout.split("\0") if p]
+
+
 def _changed_files(root, base):
-    out = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root,
-                         capture_output=True, text=True, check=True).stdout
-    return [p for p in out.split("\n") if p and _scoped(p)]
+    return [p for p in _names(root, "diff", "--name-only", "-z", f"{base}...HEAD") if _scoped(p)]
 
 
 def _base_work_item(root, base):
@@ -182,9 +187,7 @@ def cmd_check(args):
             print("--base needs a git ref")
             return 1
         base, args = args[1], args[2:]
-    paths = args or subprocess.run(
-        ["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True
-    ).stdout.split()
+    paths = args or _names(root, "ls-files", "-z")
     failed = False
     if problem := core.lock_problem(root):
         print(problem)
@@ -209,15 +212,19 @@ def cmd_check(args):
     if base and (problem := _strict_overlay_problem(root, base)):
         print(problem)
         failed = True
-    if base and item:
+    if base:
         pinned = _base_work_item(root, base)
-        if pinned and pinned["id"] == item["id"]:  # same ticket already active on base: base wins
+        if pinned and not item:  # removing the file does not lift the pin: this branch is still the base's ticket
+            print(f"notice: work item {pinned['id']} is removed on this branch; {base} still has it, so its kind and scope "
+                  "apply to this branch's changes. Removing it alone is fine.")
+            item = pinned
+        elif pinned and pinned["id"] == item["id"]:  # same ticket already active on base: base wins
             if any(pinned.get(k) != item.get(k) for k in ("kind", "scope")):
                 print(f"work item {item['id']}: kind or scope changed on this branch; "
                       f"it is pinned to {base} (kind={pinned['kind']}, scope={pinned.get('scope', 'any')})")
                 failed = True
             item = pinned
-        if item.get("scope"):
+        if item and item.get("scope"):
             try:
                 changed = _changed_files(root, base)
             except subprocess.CalledProcessError as e:
@@ -237,8 +244,8 @@ def cmd_check(args):
     for p in paths:
         if any(r.sql and core.is_model(r, p) for r in rules):
             try:
-                text = (Path(root) / p).read_text()
-            except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                text = core.read_source(Path(root) / p)
+            except (FileNotFoundError, IsADirectoryError):
                 continue
             for r, reason in core.unjudged_models(rules, p, text):
                 print(f"notice: {p} is a dbt model for {r.id} but is not checked: {reason}.")
@@ -338,8 +345,8 @@ def _proposed(root, tool, ti, cwd=None):
         yield rel, ti.get("content", "")
     elif tool in ("Edit", "MultiEdit"):
         try:
-            text = (Path(root) / rel).read_text()
-        except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
+            text = core.read_source(Path(root) / rel)
+        except (FileNotFoundError, IsADirectoryError):
             return
         for e in ti.get("edits", []) if tool == "MultiEdit" else [ti]:
             old, new = e.get("old_string"), e.get("new_string")
@@ -350,7 +357,7 @@ def _proposed(root, tool, ti, cwd=None):
 
 
 def _git(root, *args):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding="utf-8", errors="surrogateescape")
 
 
 # Git does not list ignored files, so a command that writes to `scratch/` or a generator that writes to dbt's `target/` would
@@ -372,7 +379,7 @@ def _ignored_files(top, globs):
 
     def take(rel):
         f = Path(top, rel)
-        if any(PurePath(rel).match(g) for g in globs):
+        if core.matches(rel, globs):
             try:
                 if f.is_file() and (st := f.stat()).st_size <= MAX_IGNORED_BYTES:
                     found.append((st.st_ctime, rel))
@@ -451,15 +458,16 @@ def _command_hook(payload, cwd):
     if payload.get("hook_event_name") == "PreToolUse":
         # never blocks: the agent must be able to run `commonality init`. Also keep what each already-changed file violates,
         # so the post-hook can tell a violation the command added from one the file already had.
-        counts = {}
+        counts, item = {}, None
         try:
-            rules, item = core.load_rules(root), core.load_work_item(root)
+            item = core.load_work_item(root)
+            rules = core.load_rules(root)
             for q in now["files"]:
                 rel = _rel(root, Path(top) / q)
                 if _scoped(rel):
                     try:
-                        counts[q] = _counts(core.check_text(rules, rel, (Path(top) / q).read_text(), item and item["kind"]))
-                    except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                        counts[q] = _counts(core.check_text(rules, rel, core.read_source(Path(top) / q), item and item["kind"]))
+                    except (FileNotFoundError, IsADirectoryError):
                         pass
         except ValueError:
             counts = {}  # a broken overlay: the post-hook holds the whole file to the rules, as before
@@ -467,7 +475,8 @@ def _command_hook(payload, cwd):
         for old_snap in snap.parent.glob("*.json"):  # a denied call never reaches the post-hook
             if old_snap.stat().st_mtime < time.time() - 86400:
                 old_snap.unlink(missing_ok=True)
-        snap.write_text(json.dumps({**now, "counts": counts, "time": time.time()}))
+        item = item and {k: item[k] for k in ("id", "kind", "scope") if k in item}  # for a command that removes it
+        snap.write_text(json.dumps({**now, "counts": counts, "item": item, "time": time.time()}))
         return 0
     try:
         before = json.loads(snap.read_text())
@@ -478,10 +487,10 @@ def _command_hook(payload, cwd):
     # an ignored file can enter the scanned set without the command touching it (another one was deleted, under the cap)
     changed -= {p for p in now["ignored"] if p not in before["files"] and _untouched(Path(top, p), before.get("time", 0))}
     if before["head"] and now["head"] != before["head"]:  # the command committed: its files are clean now
-        changed |= set(_git(top, "diff", "--name-only", before["head"], now["head"]).stdout.split("\n")) - {""}
+        changed |= set(_git(top, "diff", "--name-only", "-z", before["head"], now["head"]).stdout.split("\0")) - {""}
     toprel = {_rel(root, Path(top) / p): p for p in changed}
     changed = [p for p in sorted(toprel) if _scoped(p)]
-    item = core.load_work_item(root)
+    item = core.load_work_item(root) or before.get("item")  # a command cannot lift its own scope by removing the file
     rules = core.load_rules(root)
     kind = item and item["kind"]
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
@@ -499,8 +508,8 @@ def _command_hook(payload, cwd):
         q = toprel[p]
         if q in before["files"]:  # already changed before the command: its violations were recorded by the pre-hook
             prior = (before.get("counts") or {}).get(q)
-        elif before["head"] and (was := _git(top, "show", f"{before['head']}:{q}")).returncode == 0:
-            prior = _counts(core.check_text(rules, p, was.stdout, kind))  # unchanged since the last commit
+        elif before["head"] and (was := subprocess.run(["git", "-C", str(top), "show", f"{before['head']}:{q}"], capture_output=True)).returncode == 0:
+            prior = _counts(core.check_text(rules, p, core.decode(was.stdout), kind))  # unchanged since the last commit
         else:
             prior = {}  # a new file has no "before": all its violations count
         if prior is not None:
@@ -622,8 +631,8 @@ def _hook(payload, other=False):
             snap = _edit_snapshot(root, p)
             found = list(core.check_text(rules, p, text, kind))
             try:
-                before = _counts(core.check_text(rules, p, (Path(root) / p).read_text(), kind)) if snap else {}
-            except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
+                before = _counts(core.check_text(rules, p, core.read_source(Path(root) / p), kind)) if snap else {}
+            except (FileNotFoundError, IsADirectoryError):
                 before = {}
             # an edit is refused for what it adds; a violation the file already had is passed on as context by the
             # post-edit check, and `commonality check` still fails on it in CI. Without a git dir there is nowhere
@@ -667,6 +676,9 @@ def _hook(payload, other=False):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # a file name the terminal cannot encode is escaped, not a crash
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     a = sys.argv[1:] if argv is None else argv
     debug = "--debug" in a
     a = [x for x in a if x != "--debug"]

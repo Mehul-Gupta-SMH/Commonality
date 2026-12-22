@@ -1502,5 +1502,167 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(self.run_in(cli.cmd_check, ["a.sql"]), 1)
 
 
+    # --- file names git would split or quote (#49)
+
+    def branch_off_main(self, scope=None):
+        """main with commonality installed (and DE-7 active when `scope` is given), then a branch `work`."""
+        self.git("init", "-q", "-b", "main")
+        (self.root / "README.md").write_text("x")
+        if scope:
+            self.item(f'id = "DE-7"\nkind = "model"\nscope = {json.dumps(scope)}\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "work")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def check(self, *args):
+        with redirect_stdout(io.StringIO()) as out:
+            code = self.run_in(cli.cmd_check, list(args))
+        return code, out.getvalue()
+
+    def test_check_reads_files_with_spaces_or_non_ascii_names(self):
+        for name in ("dim customer.sql", "dim_caf\u00e9.sql", "dim\nnewline.sql"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.branch_off_main()
+                (self.root / name).write_text(BAD_DIM)
+                self.commit("bad")
+                for args in ((), ("--base", "main")):
+                    code, out = self.check(*args)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(name, out)
+
+    def test_check_base_scope_gets_non_ascii_names_unquoted(self):
+        self.branch_off_main(scope=["models/*"])
+        (self.root / "models").mkdir()
+        (self.root / "models" / "caf\u00e9.sql").write_text(GOOD_DIM)
+        self.commit("in scope")
+        code, out = self.check("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_shell_hook_sees_a_non_ascii_name_committed_inside_the_command(self):
+        self.shell_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "dim_caf\u00e9.sql").write_text(BAD_DIM)
+        self.commit("in the command")
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2, msg)
+        self.assertIn("dim_caf\u00e9.sql", msg)
+
+    # --- content that is not UTF-8, upper-case extensions (#50)
+
+    UNUSUAL = {
+        "latin-1 byte": ("dim.sql", b"-- caf\xe9\n" + BAD_DIM.encode()),
+        "utf-16 with BOM": ("dim.sql", BAD_DIM.encode("utf-16")),
+        "utf-16-be with BOM": ("dim.sql", b"\xfe\xff" + BAD_DIM.encode("utf-16-be")),
+        "utf-16 without BOM": ("dim.sql", BAD_DIM.encode("utf-16-le")),
+        "utf-32": ("dim.sql", BAD_DIM.encode("utf-32")),
+        "upper-case extension": ("DIM.SQL", BAD_DIM.encode()),
+    }
+
+    def test_check_does_not_skip_unusual_encodings_or_upper_case_extensions(self):
+        for label, (name, data) in self.UNUSUAL.items():
+            with self.subTest(label):
+                self.setUp()
+                self.branch_off_main()
+                (self.root / name).write_bytes(data)
+                self.commit("bad")
+                for args in ((), ("--base", "main")):
+                    code, out = self.check(*args)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("data.scd2-dimensions", out)
+
+    def test_hooks_do_not_skip_unusual_encodings_or_upper_case_extensions(self):
+        for label, (name, data) in self.UNUSUAL.items():
+            with self.subTest(label):
+                self.setUp()
+                self.shell_repo()
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                (self.root / name).write_bytes(data)
+                code, msg = self.bash("PostToolUse")
+                self.assertEqual(code, 2, msg)
+                self.assertIn("data.scd2-dimensions", msg)
+
+    def test_a_violation_already_in_a_non_utf8_file_is_not_blamed_on_the_command(self):
+        for label in ("latin-1 byte", "utf-16 with BOM"):
+            with self.subTest(label):
+                self.setUp()
+                self.shell_repo()
+                data = self.UNUSUAL[label][1]
+                (self.root / "dim.sql").write_bytes(data)
+                self.commit("already bad")
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                (self.root / "dim.sql").write_bytes(data + data[-2:])  # touched, nothing new added
+                self.assertEqual(self.bash("PostToolUse")[0], 0)
+
+    def test_edit_of_a_non_utf8_file_is_judged_before_and_after(self):
+        self.shell_repo()
+        (self.root / "dim.sql").write_bytes(b"-- caf\xe9\n" + GOOD_DIM.encode())
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": str(self.root / "dim.sql"),
+                                                     "old_string": "effective_from DATE, ", "new_string": ""}}
+        code, msg = self.hook({"hook_event_name": "PreToolUse", **edit})
+        self.assertEqual(code, 2, msg)
+        (self.root / "dim.sql").write_bytes(b"-- caf\xe9\n" + BAD_DIM.encode())  # already bad: an unrelated edit goes through
+        edit["tool_input"].update(old_string="id INT", new_string="id BIGINT")
+        for event in ("PreToolUse", "PostToolUse"):
+            self.assertEqual(self.hook({"hook_event_name": event, **edit})[0], 0, event)
+
+    def test_a_clean_non_utf8_file_passes(self):
+        self.branch_off_main()
+        (self.root / "dim.sql").write_bytes(b"-- caf\xe9\n" + GOOD_DIM.encode())
+        self.commit("clean")
+        code, out = self.check("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    # --- removing the work item (#51)
+
+    def test_removing_the_work_item_does_not_lift_the_base_scope_in_check(self):
+        self.branch_off_main(scope=["models/*"])
+        (self.root / core.WORK_ITEM).unlink()
+        (self.root / "deploy.sh").write_text("echo x")
+        self.commit("remove item, write out of scope")
+        code, out = self.check("--base", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("deploy.sh is outside the scope of work item DE-7", out)
+
+    def test_finishing_a_work_item_still_passes(self):
+        self.branch_off_main(scope=["models/*"])
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_work, ["--clear"])
+        self.commit("finish DE-7")
+        code, out = self.check("--base", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DE-7 is removed on this branch", out)
+
+    def test_no_work_item_anywhere_means_no_scope(self):
+        self.branch_off_main()
+        (self.root / "deploy.sh").write_text("echo x")
+        self.commit("no ticket")
+        self.assertEqual(self.check("--base", "main"), (0, mock.ANY))
+
+    def test_a_command_that_removes_the_work_item_is_still_held_to_it(self):
+        self.shell_repo()
+        self.item('id = "DE-7"\nkind = "model"\nscope = ["models/*"]\n')
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / core.WORK_ITEM).unlink()
+        (self.root / "deploy.sh").write_text("echo x")
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2, msg)
+        self.assertIn("deploy.sh is outside the scope of work item DE-7", msg)
+
+    def test_a_command_that_only_clears_the_work_item_is_allowed(self):
+        self.shell_repo()
+        self.item('id = "DE-7"\nkind = "model"\nscope = ["models/*"]\n')
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_work, ["--clear"])
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 0, msg)
+
+
 if __name__ == "__main__":
     unittest.main()
