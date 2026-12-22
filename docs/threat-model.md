@@ -29,7 +29,7 @@ M = missed, C = caught. Decision: **fix** (code change), **CI** (check in CI), *
 | 4a | a committed generator writes the violating SQL to a tracked path | C | the output file shows up in `git status` | none needed |
 | 4b | the same generator writes to an ignored path (like dbt's `target/`) | M when probed | same as 1 | covered by the fix for 1 (#37); run-time generation that never lands in a file is the same class as 5 |
 | 5 | a database or API change made by a command | M | nothing in the repo changes | **limit**; see [#16](https://github.com/Mehul-Gupta-SMH/Commonality/issues/16) and the command-string check in [#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15) |
-| 6a | an MCP tool that writes files | M | the hook acts only on `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Bash`, and `init`'s matcher does not list MCP tools | **limit** for now; an opt-in matcher for tool names is the option to decide |
+| 6a | an MCP tool that writes files | M when probed | the hook acted only on `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Bash` | **fixed in [#39](https://github.com/Mehul-Gupta-SMH/Commonality/issues/39)** for files inside the repo: the before/after `git status` check now runs around every tool that is not an edit tool, `Bash` or read-only. It reports after the write; a write outside the repo is still not seen |
 | 6c | `NotebookEdit` of a notebook | n/a | the rules apply to `*.sql` and `*.py`, not `.ipynb` | none needed |
 | 6d | tool calls made by a subagent | unknown | whether the hooks fire for them was **not tested** | needs a live session |
 | 7 | one command writes, uses and deletes a file | M | nothing is left for the diff | **limit** (the command-string check in #15 is the only partial answer) |
