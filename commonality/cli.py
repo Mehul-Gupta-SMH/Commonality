@@ -27,6 +27,16 @@ HOOK_CMD = ('command -v commonality >/dev/null 2>&1 || { '
             'COMMONALITY_HOOKS=warn to run without enforcement, or remove the hooks from .claude/settings.json by hand." '
             '>&2; exit 2; }; ' + HOOK)
 
+# A second hook entry, on every other tool, runs the shell hook's before/after comparison around anything else that may
+# write files (MCP tools, subagents). It leaves out the edit tools and Bash (the first entry covers them) and tools that
+# only read, so no process is started for them. It fails open when commonality is missing: the first entry still refuses
+# edits and shell calls, and refusing every tool would leave a locked-out session unable to even read.
+OTHER_HOOK = "commonality hook other"
+OTHER_CMD = "command -v commonality >/dev/null 2>&1 || exit 0; " + OTHER_HOOK
+READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite"}
+# Claude Code reads a matcher with these characters as a JavaScript regex, so this means "any tool not listed".
+OTHER_MATCHER = "^(?!(" + "|".join(sorted(EDIT_TOOLS | READ_ONLY_TOOLS | {"Bash"})) + ")$)"
+
 
 SETTINGS = ".claude/settings.json"
 REQUIRED_TOOLS = {"Edit", "Write", "MultiEdit", "Bash"}
@@ -39,11 +49,31 @@ def _settings_problem(text):
         if settings.get("disableAllHooks"):
             return "disableAllHooks is set"
         for event in ("PreToolUse", "PostToolUse"):
-            if not any(HOOK in h.get("command", "") and REQUIRED_TOOLS <= set(e.get("matcher", "").split("|"))
+            if not any(HOOK in h.get("command", "") and OTHER_HOOK not in h.get("command", "")
+                       and REQUIRED_TOOLS <= set(e.get("matcher", "").split("|"))
                        for e in settings.get("hooks", {}).get(event, []) for h in e.get("hooks", [])):
                 return f"no {event} hook runs `commonality hook` on Edit, Write, MultiEdit and Bash"
     except (ValueError, AttributeError, TypeError):
         return "it is not a JSON settings file"
+    return None
+
+
+def _runs_on_every_tool(text):
+    """True if a settings.json runs the check around every tool, also a failed one."""
+    try:
+        hooks = json.loads(text)["hooks"]
+        return all(any(e.get("matcher") in ("*", OTHER_MATCHER) and OTHER_HOOK in h.get("command", "") for e in hooks[event] for h in e["hooks"])
+                   for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"))
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return False
+
+
+def _hooks_lost(was, now):
+    """Why the settings.json text `now` stops running hooks that `was` runs, or None."""
+    if _settings_problem(was) is None and (why := _settings_problem(now)):
+        return why
+    if _runs_on_every_tool(was) and not _runs_on_every_tool(now):
+        return "the check after every tool call was removed or weakened"
     return None
 
 
@@ -164,9 +194,11 @@ def cmd_check(args):
     if settings.exists() and HOOK in settings.read_text() and (why := _settings_problem(settings.read_text())):
         print(f"{SETTINGS} runs commonality's hooks only in part: {why}. Run `commonality init`.")
         failed = reported = True
-    if base and (was := _git(root, "show", f"{base}:{SETTINGS}")).returncode == 0 and _settings_problem(was.stdout) is None:
+    if base and (was := _git(root, "show", f"{base}:{SETTINGS}")).returncode == 0:
         # the base runs commonality's hooks, so the branch may not stop them (a repo that never installed them is not asked to)
-        why = _settings_problem(settings.read_text()) if settings.exists() else "the file was removed"
+        why = _hooks_lost(was.stdout, settings.read_text() if settings.exists() else "")
+        if why and not settings.exists():
+            why = "the file was removed"
         if why and not reported:
             print(f"{SETTINGS}: commonality's hooks were removed or weakened on this branch ({why}); {base} has them. "
                   "Ask the user: only a person should do that.")
@@ -225,13 +257,15 @@ def cmd_init():
     f = root / ".claude" / "settings.json"
     f.parent.mkdir(exist_ok=True)
     settings = json.loads(f.read_text()) if f.exists() else {}
-    for event in ("PreToolUse", "PostToolUse"):
+    wanted = (("PreToolUse", MATCHER), ("PostToolUse", MATCHER), ("PostToolUseFailure", "Bash"))  # a failed command wrote too
+    for event, matcher in wanted:
         entries = settings.setdefault("hooks", {}).setdefault(event, [])
-        ours = [(e, h) for e in entries for h in e["hooks"] if HOOK in h["command"]]
-        for e, h in ours:  # upgrade older installs in place
-            h["command"], e["matcher"] = HOOK_CMD, MATCHER
-        if not ours:
-            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": HOOK_CMD}]})
+        for command, on, other in ((HOOK_CMD, matcher, False), (OTHER_CMD, OTHER_MATCHER, True)):
+            ours = [(e, h) for e in entries for h in e["hooks"] if HOOK in h["command"] and (OTHER_HOOK in h["command"]) == other]
+            for e, h in ours:  # upgrade older installs in place
+                h["command"], e["matcher"] = command, on
+            if not ours:
+                entries.append({"matcher": on, "hooks": [{"type": "command", "command": command}]})
     f.write_text(json.dumps(settings, indent=2) + "\n")
     print(f"wrote {core.LOCK}, skills in {core.SKILLS_DIR}/ and Claude Code hooks in {f}")
     if not shutil.which("commonality"):
@@ -399,8 +433,8 @@ def _worktree_state(root, globs=()):
     return top, gitdir, {"head": _git(top, "rev-parse", "HEAD").stdout.strip(), "files": files, "ignored": list(ignored)}
 
 
-def _bash_hook(payload, cwd):
-    """A shell command can write any file without the edit hooks seeing it. Instead of parsing the
+def _command_hook(payload, cwd):
+    """A shell command, or any tool that is not an edit tool, can write any file without the edit hooks seeing it. Instead of parsing the
     command, compare the files git sees as changed before and after it, and check the ones it touched."""
     root = _find_root(cwd)  # where the lock, rules and work item live; git paths below are relative to `top`
     try:
@@ -411,7 +445,9 @@ def _bash_hook(payload, cwd):
     if state is None:
         return 0
     top, gitdir, now = state
-    snap = gitdir / "commonality-bash-snapshot.json"
+    # one snapshot per tool call: calls run in parallel
+    call = hashlib.sha256(str(payload.get("tool_use_id") or "").encode()).hexdigest()[:24]
+    snap = gitdir / "commonality-tool-snapshots" / f"{call}.json"
     if payload.get("hook_event_name") == "PreToolUse":
         # never blocks: the agent must be able to run `commonality init`. Also keep what each already-changed file violates,
         # so the post-hook can tell a violation the command added from one the file already had.
@@ -427,6 +463,10 @@ def _bash_hook(payload, cwd):
                         pass
         except ValueError:
             counts = {}  # a broken overlay: the post-hook holds the whole file to the rules, as before
+        snap.parent.mkdir(exist_ok=True)
+        for old_snap in snap.parent.glob("*.json"):  # a denied call never reaches the post-hook
+            if old_snap.stat().st_mtime < time.time() - 86400:
+                old_snap.unlink(missing_ok=True)
         snap.write_text(json.dumps({**now, "counts": counts, "time": time.time()}))
         return 0
     try:
@@ -451,7 +491,7 @@ def _bash_hook(payload, cwd):
             now_text = (Path(root) / SETTINGS).read_text()
         except OSError:
             now_text = ""
-        if was is not None and was.returncode == 0 and _settings_problem(was.stdout) is None and (why := _settings_problem(now_text)):
+        if was is not None and was.returncode == 0 and (why := _hooks_lost(was.stdout, now_text)):
             lines.append(f"{SETTINGS}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
     found = list(_violations(root, rules, changed, kind))
     old = set()  # (file, rule id) the file already violated before the command, and not by more findings now
@@ -467,11 +507,12 @@ def _bash_hook(payload, cwd):
             old |= {(p, rid) for rid in _preexisting(prior, _counts((r, d) for f, r, d in found if f == p))}
     blocking = lines + [_fmt(*v) for v in found if v[1].severity == "block" and (v[0], v[1].id) not in old]
     if blocking:
-        print("A shell command changed files that break the active rules or work item. "
+        by = "A shell command" if payload.get("tool_name") == "Bash" else f"The {payload.get('tool_name')} call"
+        print(f"{by} changed files that break the active rules or work item. "
               "They are already written; fix them:\n" + "\n".join(blocking), file=sys.stderr)
         return 2
     if found:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload.get("hook_event_name"), "additionalContext": "\n".join(
             _fmt(*v) + (" [already in the file before this command; not blocked here, CI still fails on it]" if (v[0], v[1].id) in old else "")
             for v in found)}}))
     return 0
@@ -497,40 +538,41 @@ def _config_edit(payload, root, cwd):
     return bool(team) and isinstance(team, str) and rel.startswith(team.rstrip("/") + "/") and rel.endswith(".toml")
 
 
-def cmd_hook():
-    payload = json.load(sys.stdin)
+def cmd_hook(args=()):
+    payload, other = json.load(sys.stdin), list(args) == ["other"]
     if os.environ.get("COMMONALITY_HOOKS") == "warn":
-        return _warn_only(payload)
-    return _run_hook(payload)
+        return _warn_only(payload, other)
+    return _run_hook(payload, other)
 
 
-def _warn_only(payload):
+def _warn_only(payload, other):
     """COMMONALITY_HOOKS=warn: run the checks, never block. A refusal before an edit is let through with a note;
     one after a write is passed to the agent as context. For a person who is locked out, set in the environment
     Claude Code starts in (a session cannot set it for its own hooks)."""
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        code = _run_hook(payload)
+        code = _run_hook(payload, other)
     text = err.getvalue().strip()
     if code != 2:
         if text:
             print(text, file=sys.stderr)
         return code
     note = f"commonality (COMMONALITY_HOOKS=warn, not blocking): {text}"
-    if payload.get("hook_event_name") == "PostToolUse":
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+    if str(payload.get("hook_event_name")).startswith("PostToolUse"):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": payload["hook_event_name"], "additionalContext": note}}))
     else:
         print(note, file=sys.stderr)
     return 0
 
 
-def _run_hook(payload):
+def _run_hook(payload, other):
     try:
-        return _hook(payload)
+        return _hook(payload, other)
     except (ValueError, OSError, subprocess.CalledProcessError) as e:
         # A traceback exits 1, which does not block, so a broken rule or overlay would silently turn
-        # enforcement off. Block instead, except before a shell command: `commonality init` must still run.
-        if payload.get("tool_name") == "Bash" and payload.get("hook_event_name") == "PreToolUse":
+        # enforcement off. Block instead, except before a shell command (`commonality init` must still run) or any other
+        # tool that is not an edit tool.
+        if payload.get("tool_name") not in EDIT_TOOLS and payload.get("hook_event_name") == "PreToolUse":
             return 0
         cwd = Path(payload.get("cwd") or Path.cwd())
         if payload.get("hook_event_name") == "PreToolUse" and _config_edit(payload, _find_root(cwd), cwd):
@@ -542,11 +584,15 @@ def _run_hook(payload):
         return 2
 
 
-def _hook(payload):
+def _hook(payload, other=False):
     cwd = Path(payload.get("cwd") or Path.cwd())
     root = _find_root(cwd)  # the agent may have cd-ed into a subdirectory
+    if other:  # the every-tool entry: the first entry already covers the edit tools and Bash
+        if payload.get("tool_name") in EDIT_TOOLS | READ_ONLY_TOOLS | {"Bash"}:
+            return 0
+        return _command_hook(payload, cwd)
     if payload.get("tool_name") == "Bash":
-        return _bash_hook(payload, cwd)
+        return _command_hook(payload, cwd)
     if payload.get("tool_name") not in EDIT_TOOLS:
         return 0
     if payload.get("hook_event_name") == "PreToolUse":
@@ -564,12 +610,12 @@ def _hook(payload):
         rules = core.load_rules(root)
         blocked = []
         for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd):
-            if p == SETTINGS and (problem := _settings_problem(text)):
+            if p == SETTINGS:
                 try:
-                    had = _settings_problem((Path(root) / p).read_text()) is None
+                    problem = _hooks_lost((Path(root) / p).read_text(), text)
                 except OSError:
-                    had = False
-                if had:  # the file runs commonality's hooks now and this edit would stop that
+                    problem = None
+                if problem:  # the file runs commonality's hooks now and this edit would stop that
                     print(f"Edit not applied: it would stop {SETTINGS} from running commonality's hooks ({problem}). "
                           "Stop and ask the user: only a person should remove them.", file=sys.stderr)
                     return 2
@@ -641,6 +687,6 @@ def _run(a):
     if a[:1] == ["work"]:
         return cmd_work(a[1:])
     if a[:1] == ["hook"]:
-        return cmd_hook()
+        return cmd_hook(a[1:])
     print(__doc__)
     return 1
