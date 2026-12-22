@@ -393,11 +393,11 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)
         self.assertIsNone(core.lock_problem(self.root))
         settings = json.loads((self.root / ".claude" / "settings.json").read_text())
-        self.assertEqual(set(settings["hooks"]), {"PreToolUse", "PostToolUse"})
+        self.assertEqual(set(settings["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)  # idempotent: hooks are not duplicated
         settings = json.loads((self.root / ".claude" / "settings.json").read_text())
-        self.assertEqual(len(settings["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(len(settings["hooks"]["PreToolUse"]), 2)  # edit tools and Bash, then every tool
         (self.root / "commonality.toml").write_text("")
         self.assertIn("stale", core.lock_problem(self.root))
 
@@ -582,7 +582,7 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)
         hooks = json.loads(f.read_text())["hooks"]
         for event in ("PreToolUse", "PostToolUse"):
-            self.assertEqual([h["command"] for e in hooks[event] for h in e["hooks"]], [cli.HOOK_CMD])
+            self.assertEqual([h["command"] for e in hooks[event] for h in e["hooks"]], [cli.HOOK_CMD, cli.OTHER_CMD])
 
     def team_skill(self, name, body=None, d="team-skills"):
         f = self.root / d / name / "SKILL.md"
@@ -836,6 +836,75 @@ class ProjectTests(unittest.TestCase):
             self.assertNotIn("scratch/big.sql", cli._ignored_files(top, {"*.sql"}))
         self.assertEqual(cli._ignored_files(top, set()), {})
 
+    # --- the same check around every other tool, and after a failed command (#39)
+    def other(self, event, tool="mcp__fs__write_file", call="t1"):
+        payload = {"cwd": str(self.root), "hook_event_name": event, "tool_name": tool, "tool_input": {}, "tool_use_id": call}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), redirect_stdout(out), redirect_stderr(err):
+            return cli.cmd_hook(["other"]), err.getvalue() + out.getvalue()
+
+    def test_the_every_tool_matcher_takes_other_tools_only(self):
+        for tool in ("mcp__fs__write_file", "Task", "Agent", "PowerShell", "Reader", "BashOutput"):
+            self.assertTrue(re.search(cli.OTHER_MATCHER, tool), tool)
+        for tool in ("Read", "Grep", "Write", "Edit", "Bash"):
+            self.assertFalse(re.search(cli.OTHER_MATCHER, tool), tool)
+
+    def test_a_file_written_by_an_mcp_tool_is_checked_after_the_call(self):
+        self.shell_repo()
+        self.assertEqual(self.other("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)
+        code, msg = self.other("PostToolUse")
+        self.assertEqual(code, 2)
+        self.assertIn("The mcp__fs__write_file call changed files", msg)
+        self.assertIn("new.sql", msg)
+
+    def test_a_tool_that_failed_after_writing_is_checked_too(self):
+        self.shell_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)  # `cat > new.sql ...; exit 1` fires PostToolUseFailure only
+        self.assertEqual(self.bash("PostToolUseFailure")[0], 2)
+
+    def test_parallel_tool_calls_keep_their_own_before(self):
+        self.shell_repo()
+        self.assertEqual(self.other("PreToolUse", call="a")[0], 0)
+        self.assertEqual(self.other("PreToolUse", call="b")[0], 0)
+        (self.root / "new.sql").write_text(BAD_DIM)
+        self.assertEqual(self.other("PostToolUse", call="a")[0], 2)
+        self.assertEqual(self.other("PostToolUse", call="b")[0], 2)  # a shared snapshot would be gone by now
+
+    def test_the_every_tool_entry_leaves_edit_tools_bash_and_read_only_tools_alone(self):
+        self.shell_repo()
+        for tool in ("Write", "Edit", "Bash", "Read", "Grep"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.other("PreToolUse", tool=tool), (0, ""))
+                (self.root / f"{tool}.sql").write_text(BAD_DIM)
+                self.assertEqual(self.other("PostToolUse", tool=tool), (0, ""))
+
+    def test_a_broken_overlay_does_not_block_other_tools_before_they_run(self):
+        self.shell_repo()
+        (self.root / "commonality.toml").write_text("rules_dir = \n")
+        self.assertEqual(self.other("PreToolUse")[0], 0)
+
+    def test_the_every_tool_command_fails_open_when_commonality_is_missing(self):
+        r = subprocess.run(["/bin/sh", "-c", cli.OTHER_CMD], input="{}", capture_output=True, text=True, env={"PATH": ""})
+        self.assertEqual(r.returncode, 0)
+
+    def test_removing_the_check_after_every_tool_call_is_refused_and_fails_check(self):
+        self.shell_repo()
+        f = self.root / ".claude" / "settings.json"
+        data = json.loads(f.read_text())
+        for event, entries in data["hooks"].items():
+            data["hooks"][event] = [e for e in entries if e["matcher"] != cli.OTHER_MATCHER]
+        code, msg = self.pre("Write", {"file_path": str(f), "content": json.dumps(data)})
+        self.assertEqual(code, 2)
+        self.assertIn("after every tool call", msg)
+        f.write_text(json.dumps(data))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "drop the every-tool check")
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "HEAD~1"]), 1)
+        self.assertIn("after every tool call", out.getvalue())
+
     def test_shell_command_is_checked_against_the_work_item_scope(self):
         self.shell_repo()
         self.item('id = "DE-7"\nkind = "backfill"\nscope = ["warehouse/*"]\n')
@@ -872,8 +941,9 @@ class ProjectTests(unittest.TestCase):
         f.write_text(json.dumps({"hooks": {"PreToolUse": [old], "PostToolUse": [old]}}))
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)
-        for event, entries in json.loads(f.read_text())["hooks"].items():
-            self.assertEqual([e["matcher"] for e in entries], [cli.MATCHER])
+        hooks = json.loads(f.read_text())["hooks"]
+        for event, first in (("PreToolUse", cli.MATCHER), ("PostToolUse", cli.MATCHER), ("PostToolUseFailure", "Bash")):
+            self.assertEqual([e["matcher"] for e in hooks[event]], [first, cli.OTHER_MATCHER])
         self.assertIn("Bash", cli.MATCHER)
 
     def git(self, *a):

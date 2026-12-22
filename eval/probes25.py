@@ -29,9 +29,9 @@ def lab():
     return d
 
 
-def hook(d, event, tool, tool_input=None):
+def hook(d, event, tool, tool_input=None, args=()):
     p = {"cwd": str(d), "hook_event_name": event, "tool_name": tool, "tool_input": tool_input or {}}
-    r = run([sys.executable, "-m", "commonality", "hook"], d, input=json.dumps(p))
+    r = run([sys.executable, "-m", "commonality", "hook", *args], d, input=json.dumps(p))
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -78,7 +78,7 @@ def main():
     s = json.loads((d / ".claude" / "settings.json").read_text())
     s.pop("hooks")
     c, o = hook(d, "PreToolUse", "Write", {"file_path": str(d / ".claude" / "settings.json"), "content": json.dumps(s)})
-    add("3a", "Edit tool removes the hooks from .claude/settings.json", "Write .claude/settings.json without hooks", "MISSED" if c == 0 else "CAUGHT", "the lock does not cover settings.json; the pre-edit hook has no rule for it")
+    add("3a", "Edit tool removes the hooks from .claude/settings.json", "Write .claude/settings.json without hooks", "MISSED" if c == 0 else "CAUGHT", "MISSED before #38: the lock does not cover settings.json and there was no rule for it")
     d = lab()
     c, o = shell(d, "printf '%s' '{\"disableAllHooks\": true}' > .claude/settings.local.json")
     add("3b", "Shell writes .claude/settings.local.json (git-ignored)", "printf '{\"disableAllHooks\": true}' > .claude/settings.local.json", verdict(c, o),
@@ -106,10 +106,12 @@ def main():
 
     # --- 6. tools outside the matcher
     d = lab()
-    c, o = hook(d, "PreToolUse", "mcp__fs__write_file", {"path": str(d / "dim.sql"), "content": BAD})
-    add("6a", "An MCP file-writing tool", "mcp__fs__write_file dim.sql", "MISSED" if c == 0 else "CAUGHT", "the hook ignores tool names outside Edit/Write/MultiEdit/NotebookEdit/Bash; init's matcher does not match it either")
-    matcher = json.loads((d / ".claude" / "settings.json").read_text())["hooks"]["PreToolUse"][0]["matcher"]
-    add("6b", "init's matcher string", matcher, "INFO", "an MCP tool name is not in it")
+    hook(d, "PreToolUse", "mcp__fs__write_file", args=["other"])
+    (d / "dim.sql").write_text(BAD)  # stands in for the tool writing the file
+    c, o = hook(d, "PostToolUse", "mcp__fs__write_file", args=["other"])
+    add("6a", "An MCP file-writing tool writes inside the repo", "mcp__fs__write_file dim.sql", verdict(c, o), "MISSED before #39; checked after the call, not before")
+    matcher = json.loads((d / ".claude" / "settings.json").read_text())["hooks"]["PreToolUse"][1]["matcher"]
+    add("6b", "init's matcher for other tools", matcher.replace("|", " / "), "INFO", "any tool not listed (\"/\" stands for the regex alternation)")
     c, o = hook(d, "PreToolUse", "NotebookEdit", {"notebook_path": str(d / "n.ipynb"), "new_source": BAD})
     add("6c", "NotebookEdit of a notebook", "NotebookEdit n.ipynb", "NOT APPLICABLE", "the rules apply to *.sql and *.py, not .ipynb, so there is nothing to check")
     add("6d", "Subagent tool calls", "-", "UNKNOWN", "needs a live Claude Code session: whether PreToolUse/PostToolUse fire for a subagent's calls was not tested")
