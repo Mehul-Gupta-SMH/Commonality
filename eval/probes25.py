@@ -65,7 +65,7 @@ def main():
     # --- 1. git-ignored file
     d = lab()
     c, o = shell(d, f"mkdir -p scratch && printf '%s' \"{BAD.strip()}\" > scratch/dim.sql")
-    add("1", "Git-ignored file written by a shell command", "mkdir scratch; printf ... > scratch/dim.sql", verdict(c, o), "git status never lists it, so the post-run diff cannot see it")
+    add("1", "Git-ignored file written by a shell command", "mkdir scratch; printf ... > scratch/dim.sql", verdict(c, o), "git status does not list it; MISSED before #37, which made the shell hook also look at ignored files a rule applies to")
 
     # --- 2. outside the repo
     d = lab()
@@ -97,7 +97,7 @@ def main():
     (d / "gen.py").write_text(f"import os; os.makedirs('target',exist_ok=True); open('target/out.sql','w').write({BAD!r})\n")
     run(["git", "add", "-A"], d); run(["git", "commit", "-q", "-m", "generator"], d)
     c, o = shell(d, "python gen.py")
-    add("4b", "Committed generator writes the SQL to an ignored path (like dbt's target/)", "python gen.py (writes target/out.sql)", verdict(c, o), "")
+    add("4b", "Committed generator writes the SQL to an ignored path (like dbt's target/)", "python gen.py (writes target/out.sql)", verdict(c, o), "MISSED before #37")
 
     # --- 7. timing
     d = lab()

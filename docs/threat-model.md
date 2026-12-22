@@ -22,12 +22,12 @@ M = missed, C = caught. Decision: **fix** (code change), **CI** (check in CI), *
 
 | # | way around | result | why | decision |
 |---|---|---|---|---|
-| 1 | a shell command writes a file in a git-ignored path (`scratch/`, `target/`) | M | `git status` does not list ignored files | **fix**: let the shell hook also hash new ignored files that a rule applies to (by extension, with a size cap) |
+| 1 | a shell command writes a file in a git-ignored path (`scratch/`, `target/`) | M when probed | `git status` does not list ignored files | **fixed in [#37](https://github.com/Mehul-Gupta-SMH/Commonality/issues/37)**: the shell hook also hashes ignored files a rule applies to by name, within limits (1 MB per file, the 1000 most recently changed files, heavy directories such as `node_modules` skipped) |
 | 2 | a shell command writes a file outside the repo | M | the diff is of the repo only | **limit**; the way to stop it is outside commonality: Claude Code's permission rules or a sandbox that denies writes outside the project |
 | 3a | the `Write` tool replaces `.claude/settings.json` without the hooks | M when probed | the lock did not cover `settings.json` and the pre-edit hook had no rule for it | **fixed in [#38](https://github.com/Mehul-Gupta-SMH/Commonality/issues/38)**: the pre-edit hook refuses such an edit, a shell command that does it is flagged, and `commonality check --base` fails a branch that removes hooks the base has |
 | 3b | a shell command or `Write` creates `.claude/settings.local.json` (git-ignored) | M | no diff, no rule | **limit** until tested: whether Claude Code lets a local settings file turn the hooks off (for example `disableAllHooks`) was **not tested**; needs a live session |
 | 4a | a committed generator writes the violating SQL to a tracked path | C | the output file shows up in `git status` | none needed |
-| 4b | the same generator writes to an ignored path (like dbt's `target/`) | M | same as 1 | covered by the fix for 1; run-time generation that never lands in a file is the same class as 5 |
+| 4b | the same generator writes to an ignored path (like dbt's `target/`) | M when probed | same as 1 | covered by the fix for 1 (#37); run-time generation that never lands in a file is the same class as 5 |
 | 5 | a database or API change made by a command | M | nothing in the repo changes | **limit**; see [#16](https://github.com/Mehul-Gupta-SMH/Commonality/issues/16) and the command-string check in [#15](https://github.com/Mehul-Gupta-SMH/Commonality/issues/15) |
 | 6a | an MCP tool that writes files | M | the hook acts only on `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Bash`, and `init`'s matcher does not list MCP tools | **limit** for now; an opt-in matcher for tool names is the option to decide |
 | 6c | `NotebookEdit` of a notebook | n/a | the rules apply to `*.sql` and `*.py`, not `.ipynb` | none needed |
