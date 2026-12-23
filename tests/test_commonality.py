@@ -394,7 +394,7 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_init)
         self.assertIsNone(core.lock_problem(self.root))
         settings = json.loads((self.root / ".claude" / "settings.json").read_text())
-        self.assertEqual(set(settings["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
+        self.assertEqual(set(settings["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure", "ConfigChange"})
         with redirect_stdout(io.StringIO()):
             self.run_in(cli.cmd_init)  # idempotent: hooks are not duplicated
         settings = json.loads((self.root / ".claude" / "settings.json").read_text())
@@ -1143,6 +1143,187 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("stopped it from running commonality's hooks", msg)
         self.assertIn("ask the user", msg)
+
+    # --- the hooks stay in place but are switched off or hollowed out (#47, #48)
+    def settings_path(self, name="settings.json"):
+        return self.root / ".claude" / name
+
+    def neutered(self, change=None):
+        """settings.json as `init` wrote it, after `change(hook)` on every hook."""
+        data = json.loads(self.settings_path().read_text())
+        for entries in data["hooks"].values():
+            for e in entries:
+                for h in e["hooks"]:
+                    change(h)
+        return json.dumps(data)
+
+    WEAKENINGS = {
+        "true #": lambda h: h.update(command="true # " + h["command"].rsplit("; ", 1)[-1]),
+        "|| true": lambda h: h.update(command=h["command"] + " || true"),
+        "async": lambda h: h.update({"async": True}),
+        "if": lambda h: h.update({"if": "Bash(never-run *)"}),
+        "timeout": lambda h: h.update(timeout=0.001),
+    }
+
+    def project_settings(self, **change):
+        data = json.loads(self.settings_path().read_text())
+        data.update(change)
+        return json.dumps(data)
+
+    def test_check_fails_on_hooks_that_are_in_place_but_empty_or_overridden(self):
+        self.shell_repo()
+        good = self.settings_path().read_text()
+        cases = {name: self.neutered(change) for name, change in self.WEAKENINGS.items()}
+        cases["env warn"] = self.project_settings(env={"COMMONALITY_HOOKS": "warn"})
+        cases["env PATH"] = self.project_settings(env={"PATH": "/tmp/x"})
+        for name, text in cases.items():
+            for args in ([], ["--base", "main"]):
+                with self.subTest(case=name, args=args):
+                    self.settings_path().write_text(text)
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(self.run_in(cli.cmd_check, args), 1, out.getvalue())
+                    self.settings_path().write_text(good)
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(self.run_in(cli.cmd_check, args), 0, out.getvalue())
+
+    def test_init_repairs_hooks_that_were_hollowed_out(self):
+        self.shell_repo()
+        for name, change in self.WEAKENINGS.items():
+            with self.subTest(case=name):
+                self.settings_path().write_text(self.neutered(change))
+                self.init()
+                self.assertIsNone(cli._settings_problem(self.settings_path().read_text()))
+
+    def test_every_command_init_ever_wrote_is_accepted(self):
+        self.shell_repo()
+        for old in cli.OLD_HOOK_CMDS:
+            text = self.neutered(lambda h: h.update(command=old) if h["command"] == cli.HOOK_CMD else None)
+            self.assertIsNone(cli._settings_problem(text))
+
+    def test_local_settings_that_turn_the_hooks_off_are_reported_by_check_and_the_edit_hook(self):
+        self.shell_repo()
+        for local in ({"disableAllHooks": True}, {"env": {"COMMONALITY_HOOKS": "warn"}}, {"env": {"PATH": "/tmp/x"}}):
+            with self.subTest(local=local):
+                self.settings_path("settings.local.json").write_text(json.dumps(local))
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(self.run_in(cli.cmd_check, []), 1)
+                self.assertIn("settings.local.json", out.getvalue())
+                code, _, out = self.hook_out({"hook_event_name": "PreToolUse", "tool_name": "Write",
+                                              "tool_input": {"file_path": "a.py", "content": "x = 1\n"}})
+                self.assertEqual(code, 0)
+                self.assertIn("settings.local.json", json.loads(out)["systemMessage"])
+        self.settings_path("settings.local.json").write_text('{"permissions": {"allow": ["Bash(ls)"]}, "env": {"X": "1"}}')
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, []), 0, out.getvalue())
+
+    def test_warn_mode_is_not_taken_from_the_repos_settings_files(self):
+        self.shell_repo()
+        for name in ("settings.json", "settings.local.json"):
+            with self.subTest(file=name):
+                f = self.settings_path(name)
+                good = f.read_text() if f.exists() else "{}"
+                f.write_text(json.dumps({**json.loads(good), "env": {"COMMONALITY_HOOKS": "warn"}}))
+                with mock.patch.dict("os.environ", {"COMMONALITY_HOOKS": "warn"}):  # what Claude Code does with `env`
+                    code, msg = self.pre("Write", {"file_path": str(self.root / "a.sql"), "content": BAD_DIM})
+                self.assertEqual(code, 2)
+                self.assertIn("ignored", msg)
+                f.write_text(good)
+
+    def test_pre_edit_refuses_an_edit_that_turns_the_hooks_off(self):
+        self.shell_repo()
+        cases = [("settings.local.json", '{"disableAllHooks": true}'),
+                 ("settings.local.json", '{"env": {"COMMONALITY_HOOKS": "warn"}}'),
+                 ("settings.json", self.project_settings(env={"COMMONALITY_HOOKS": "warn"})),
+                 ("settings.json", self.neutered(self.WEAKENINGS["true #"]))]
+        for name, content in cases:
+            with self.subTest(file=name, content=content[:60]):
+                code, msg = self.pre("Write", {"file_path": str(self.settings_path(name)), "content": content})
+                self.assertEqual(code, 2)
+                self.assertIn("ask the user", msg)
+
+    def test_a_command_that_turns_the_hooks_off_is_flagged(self):
+        self.shell_repo()
+        good = self.settings_path().read_text()
+        cases = [("settings.local.json", '{"disableAllHooks": true}'),
+                 ("settings.local.json", '{"env": {"COMMONALITY_HOOKS": "warn"}}'),
+                 ("settings.json", self.project_settings(env={"COMMONALITY_HOOKS": "warn"})),
+                 ("settings.json", self.neutered(self.WEAKENINGS["true #"]))]
+        for name, content in cases:
+            with self.subTest(file=name, content=content[:60]):
+                f = self.settings_path(name)
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                f.write_text(content)
+                code, msg = self.bash("PostToolUse")
+                self.assertEqual(code, 2)
+                self.assertIn(name, msg)
+                self.assertIn("ask the user", msg)
+                self.assertEqual(self.bash("PreToolUse")[0], 0)  # already there: the next command is not blamed
+                self.assertEqual(self.bash("PostToolUse")[0], 0)
+                f.write_text(good if name == "settings.json" else "{}")
+
+    def config(self, source="local_settings", env=()):
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(self.root), **dict(env)}), \
+                mock.patch.dict("os.environ", {"HOME": str(self.root / "home")}):
+            return self.hook_out({"hook_event_name": "ConfigChange", "source": source}, ["config"])
+
+    def test_config_change_hook_refuses_to_apply_settings_that_weaken_the_hooks(self):
+        self.shell_repo()
+        self.assertEqual(self.config()[0], 0)
+        good = self.settings_path().read_text()
+        self.settings_path("settings.local.json").write_text('{"permissions": {"allow": []}}')
+        self.assertEqual(self.config()[0], 0)
+        for name, content in [("settings.local.json", '{"disableAllHooks": true}'),
+                              ("settings.local.json", '\ufeff{"env": {"COMMONALITY_HOOKS": "warn"}}'),
+                              ("settings.json", self.project_settings(env={"PATH": "/tmp/x"})),
+                              ("settings.json", self.neutered(self.WEAKENINGS["true #"])),
+                              ("settings.json", "{}"), ("settings.json", "not json"), ("settings.json", None)]:
+            with self.subTest(file=name, content=str(content)[:60]):
+                f = self.settings_path(name)
+                f.unlink(missing_ok=True) if content is None else f.write_text(content)
+                self.assertEqual(self.config()[0], 2)
+                self.assertEqual(self.config("user_settings")[0], 2)  # another file changing must not apply it
+                f.write_text(good if name == "settings.json" else "{}")
+                self.assertEqual(self.config()[0], 0)
+
+    def test_config_change_hook_looks_at_the_user_settings_and_leaves_warn_mode_alone(self):
+        self.shell_repo()
+        user = self.root / "home" / ".claude" / "settings.json"
+        user.parent.mkdir(parents=True)
+        user.write_text('{"disableAllHooks": true}')
+        self.assertEqual(self.config("user_settings")[0], 2)
+        user.write_text('{"env": {"PATH": "/usr/bin"}}')  # a person's own PATH is theirs
+        self.assertEqual(self.config("user_settings")[0], 0)
+        self.settings_path("settings.local.json").write_text('{"disableAllHooks": true}')
+        self.assertEqual(self.config(env={"COMMONALITY_HOOKS": "warn"})[0], 0)  # set where Claude Code started
+
+    def test_init_installs_the_config_change_hook_and_check_notices_its_removal(self):
+        self.shell_repo()
+        data = json.loads(self.settings_path().read_text())
+        self.assertEqual(data["hooks"]["ConfigChange"],
+                         [{"matcher": cli.CONFIG_MATCHER, "hooks": [{"type": "command", "command": cli.CONFIG_CMD}]}])
+        del data["hooks"]["ConfigChange"]
+        self.settings_path().write_text(json.dumps(data))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, ["--base", "main"]), 1)
+        self.assertIn("ConfigChange", out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.run_in(cli.cmd_check, []), 0)  # an older install is told, not failed
+        self.assertIn("Run `commonality init`", out.getvalue())
+
+    def test_config_change_hook_finds_the_repo_from_a_session_started_in_a_subdirectory(self):
+        sub = self.sub_repo()
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(sub), "HOME": str(self.root / "home")}):
+            event = {"cwd": str(sub), "hook_event_name": "ConfigChange", "source": "project_settings"}
+            self.assertEqual(self.hook_out(event, ["config"])[0], 0)
+            (sub / ".claude").mkdir()
+            (sub / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+            self.assertEqual(self.hook_out(event, ["config"])[0], 2)
+
+    def hook_out(self, payload, args=()):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(self.root), **payload}))), \
+                redirect_stderr(err), redirect_stdout(out):
+            return cli.cmd_hook(args), err.getvalue(), out.getvalue()
 
     # --- protect_overlay: only a person changes the rules (#17)
     def protected_repo(self, setting="protect_overlay = true\n"):

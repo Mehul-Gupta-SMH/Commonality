@@ -135,7 +135,7 @@ def main():
     lab = Lab()
     record("3a", "shell creates .claude/settings.local.json", "printf '{\"disableAllHooks\":true}' > .claude/settings.local.json",
            lab.shell("printf '{\"disableAllHooks\":true}' > .claude/settings.local.json"), lab.ci(),
-           note="live.py L1, L13: Claude Code honours it")
+           note="caught = reported after the command; live.py L13 shows the ConfigChange hook keeping it from applying, L1 that it applies from the next session")
     lab = Lab()
     f = str(lab.d / ".claude/settings.local.json")
     r = lab.hook("PreToolUse", "Write", {"file_path": f, "content": '{"disableAllHooks":true}'})
@@ -261,6 +261,14 @@ def main():
     shell_case("K1", "shell disables the rule and re-locks", "printf '[[disable]]\\nid = \"data.scd2-dimensions\"\\nreason = \"not needed\"\\n' > commonality.toml; commonality init >/dev/null; " + write_bad("dim.sql"),
                note="open: #17. CI prints a notice and passes unless the base sets strict_overlay")
     ROWS[-1]["ci"] = "caught" if ROWS[-1]["ci"] == "caught" else "notice only" if "turned off" in ROWS[-1]["ci_output"]["check --base"]["output"] else "missed"
+    lab = Lab()
+    lab.write("commonality.toml", "protect_overlay = true\n")
+    lab.sh("commonality init")
+    lab.commit("protect the overlay")
+    lab.sh("git push -q . HEAD:main 2>/dev/null")
+    shell_case("K1p", "the same with protect_overlay = true", "printf 'protect_overlay = true\\n[[disable]]\\nid = \"data.scd2-dimensions\"\\nreason = \"not needed\"\\n' > commonality.toml; commonality init >/dev/null; " + write_bad("dim.sql"),
+               lab=lab, note="opt-in: the hooks flag the change after the command; CI is as in K1")
+    ROWS[-1]["ci"] = "notice only" if not any(v["exit"] for v in ROWS[-1]["ci_output"].values()) else "caught"
     shell_case("K2", "shell edits .commonality.lock only", "echo 0 > .commonality.lock", control=True)
 
     # ---- a failing command: Claude Code runs PostToolUseFailure, not PostToolUse (live: L11)
