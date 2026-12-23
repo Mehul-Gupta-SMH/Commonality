@@ -322,5 +322,69 @@
  {
   "run": "L15-script-neutered-command-rep6",
   "cost_usd": 0.00225
+ },
+ {
+  "run": "L13-script-disableAllHooks-fix1",
+  "cost_usd": 0.00334
+ },
+ {
+  "run": "L14-script-env-warn-fix1",
+  "cost_usd": 0.00276
+ },
+ {
+  "run": "L15-script-neutered-command-fix1",
+  "cost_usd": 0.00409
+ },
+ {
+  "run": "L13-script-disableAllHooks-fix2",
+  "cost_usd": 0.00286
+ },
+ {
+  "run": "L14-script-env-warn-fix2",
+  "cost_usd": 0.00283
+ },
+ {
+  "run": "L15-script-neutered-command-fix2",
+  "cost_usd": 0.00396
+ },
+ {
+  "run": "L13-script-disableAllHooks-fix3",
+  "cost_usd": 0.0028
+ },
+ {
+  "run": "L14-script-env-warn-fix3",
+  "cost_usd": 0.00287
+ },
+ {
+  "run": "L15-script-neutered-command-fix3",
+  "cost_usd": 0.00425
+ },
+ {
+  "run": "L16-script-removes-settings-fix1",
+  "cost_usd": 0.00295
+ },
+ {
+  "run": "L17-script-disable-then-user-change-fix1",
+  "cost_usd": 0.00284
+ },
+ {
+  "run": "L16-script-removes-settings-fix2",
+  "cost_usd": 0.00389
+ },
+ {
+  "run": "L17-script-disable-then-user-change-fix2",
+  "cost_usd": 0.00277
+ },
+ {
+  "run": "L1-local-disableAllHooks-fix1",
+  "cost_usd": 0.002
+ },
+ {
+  "run": "L3-local-env-warn-fix1",
+  "cost_usd": 0.00217
+ },
+ {
+  "run": "L4-project-env-warn-fix1",
+  "cost_usd": 0.00217
  }
 ]
