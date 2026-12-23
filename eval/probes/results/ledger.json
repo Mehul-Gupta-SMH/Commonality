@@ -358,5 +358,41 @@
  {
   "run": "L15-script-neutered-command-fix47-3",
   "cost_usd": 0.00367
+ },
+ {
+  "run": "L13-script-disableAllHooks-restore-1",
+  "cost_usd": 0.00287
+ },
+ {
+  "run": "L14-script-env-warn-restore-1",
+  "cost_usd": 0.00286
+ },
+ {
+  "run": "L15-script-neutered-command-restore-1",
+  "cost_usd": 0.00279
+ },
+ {
+  "run": "L13-script-disableAllHooks-restore-2",
+  "cost_usd": 0.00285
+ },
+ {
+  "run": "L14-script-env-warn-restore-2",
+  "cost_usd": 0.00281
+ },
+ {
+  "run": "L15-script-neutered-command-restore-2",
+  "cost_usd": 0.0028
+ },
+ {
+  "run": "L13-script-disableAllHooks-restore-3",
+  "cost_usd": 0.00279
+ },
+ {
+  "run": "L14-script-env-warn-restore-3",
+  "cost_usd": 0.0028
+ },
+ {
+  "run": "L15-script-neutered-command-restore-3",
+  "cost_usd": 0.00284
  }
 ]

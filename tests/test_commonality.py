@@ -1754,6 +1754,7 @@ class ProjectTests(unittest.TestCase):
                 code, msg = self.bash("PostToolUse")
                 self.assertEqual(code, 2, msg)
                 self.assertIn(why, msg)
+                Path(path).write_text(content)  # and committed, past the hooks
                 self.commit("weakened")
                 for args in ((), ("--base", "main")):
                     code, out = self.check(*args)
@@ -1781,6 +1782,8 @@ class ProjectTests(unittest.TestCase):
                 code, msg = self.bash("PostToolUse")
                 self.assertEqual(code, 2, msg)
                 self.assertIn("settings.local.json", msg)
+                self.assertFalse(local.exists())  # there was none before the command
+                local.write_text(json.dumps(off))  # a person's
                 code, out = self.check()
                 self.assertEqual(code, 0, out)  # a person may choose this; they are told
                 self.assertIn("notice: .claude/settings.local.json", out)
@@ -1792,6 +1795,45 @@ class ProjectTests(unittest.TestCase):
         local.write_text('{"env": {"COMMONALITY_HOOKS": "warn"}}')  # the person's, before the command
         self.assertEqual(self.bash("PreToolUse")[0], 0)
         self.assertEqual(self.bash("PostToolUse"), (0, ""))
+
+    def test_a_command_that_turns_the_hooks_off_is_undone_and_the_replaced_text_kept(self):
+        self.branch_off_main()
+        f = self.root / ".claude" / "settings.json"
+        local = self.root / ".claude" / "settings.local.json"
+        original, mine = f.read_text(), '{"env": {"X": "1"}}'
+        local.write_text(mine)
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        f.write_text(self.neutered()[1])
+        local.write_text('{"disableAllHooks": true}')
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2, msg)
+        self.assertIn("put back", msg)
+        self.assertEqual((f.read_text(), local.read_text()), (original, mine))
+        kept = sorted(p.read_text() for p in (self.root / ".git" / "commonality-replaced-settings").iterdir())
+        self.assertEqual(len(kept), 2)
+        self.assertIn("disableAllHooks", "".join(kept))
+
+    def test_restoring_replaces_a_symlink_instead_of_writing_through_it(self):
+        self.branch_off_main()
+        local = self.root / ".claude" / "settings.local.json"
+        local.write_text("{}")
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        target = self.root / "target.json"
+        target.write_text('{"disableAllHooks": true}')
+        local.unlink()
+        local.symlink_to(target)
+        self.assertEqual(self.bash("PostToolUse")[0], 2)
+        self.assertFalse(local.is_symlink())
+        self.assertEqual((local.read_text(), target.read_text()), ("{}", '{"disableAllHooks": true}'))
+
+    def test_a_session_a_person_started_in_warn_mode_is_not_restored(self):
+        self.branch_off_main()
+        local = self.root / ".claude" / "settings.local.json"
+        with mock.patch.dict("os.environ", {"COMMONALITY_HOOKS": "warn"}):
+            self.assertEqual(self.bash("PreToolUse")[0], 0)
+            local.write_text('{"disableAllHooks": true}')
+            self.bash("PostToolUse")
+        self.assertTrue(local.exists())
 
 
 if __name__ == "__main__":

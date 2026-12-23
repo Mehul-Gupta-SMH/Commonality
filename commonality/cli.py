@@ -120,6 +120,37 @@ def _settings_lost(path, was, now):
     return why if why and not _off_switch(was) else None
 
 
+def _read_if_there(path):
+    return _read_or_empty(path) if Path(path).exists() else None
+
+
+def _restore_settings(root, gitdir, before):
+    """Write back a settings file that a call changed so as to turn the hooks off, so enforcement is on again for the next
+    call. `before` is {path: text, or None for no file}. The replaced text is kept under the git directory. Returns a line
+    for each file."""
+    lines = []
+    for p, was in before.items():
+        f = Path(root) / p
+        now = _read_or_empty(f)
+        if not (why := _settings_lost(p, was or "", now)):
+            continue
+        line = f"{p}: the command stopped it from running commonality's hooks ({why})"
+        try:
+            kept = gitdir / "commonality-replaced-settings" / f"{time.time_ns()}-{f.name}"
+            kept.parent.mkdir(exist_ok=True)
+            kept.write_text(now)
+            f.unlink(missing_ok=True)  # never write through a symlink the command may have put here
+            if was is not None:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(was)
+            line += (f"; commonality put back what it held before the command (the replaced text is in {kept}). "
+                     "Do not redo the change; ask the user")
+        except OSError as e:
+            line += f"; it could not be restored ({e}). Restore it and tell the user"
+        lines.append(line)
+    return lines
+
+
 def _protected_prefixes(root):
     """With `protect_overlay = true` in commonality.toml, the paths only a person changes: the overlay, the lock and the
     team's rule and skill directories. None when the setting is off or the overlay cannot be read (so a broken overlay
@@ -551,7 +582,9 @@ def _command_hook(payload, cwd):
                 old_snap.unlink(missing_ok=True)
         item = item and {k: item[k] for k in ("id", "kind", "scope") if k in item}  # for a command that removes it
         protected = _protected_prefixes(root)
-        settings = {p: _read_or_empty(Path(root) / p) for p in (SETTINGS, LOCAL_SETTINGS)}
+        settings = {p: _read_if_there(Path(root) / p) for p in (SETTINGS, LOCAL_SETTINGS)}
+        if os.environ.get("COMMONALITY_HOOKS") == "warn":
+            settings = {}  # a person started the session without enforcement: leave their files alone
         snap.write_text(json.dumps({**now, "counts": counts, "item": item, "time": time.time(), "settings": settings,
                                     "protected": protected and {"prefixes": protected, "files": _protected_files(root, protected)}}))
         return 0
@@ -560,6 +593,9 @@ def _command_hook(payload, cwd):
     except (FileNotFoundError, ValueError):
         return 0
     snap.unlink(missing_ok=True)
+    # first, so nothing that fails below can leave the hooks off. Compared with what the files held before the call, not
+    # with git: the local file is ignored and settings.json may be untracked
+    restored = _restore_settings(root, gitdir, before.get("settings") or {})
     changed = {p for p, h in now["files"].items() if before["files"].get(p) != h}
     # an ignored file can enter the scanned set without the command touching it (another one was deleted, under the cap)
     changed -= {p for p in now["ignored"] if p not in before["files"] and _untouched(Path(top, p), before.get("time", 0))}
@@ -571,10 +607,7 @@ def _command_hook(payload, cwd):
     rules = core.load_rules(root)
     kind = item and item["kind"]
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
-    # compared with what they held before the call, not with git: the local file is ignored and settings.json may be untracked
-    for p, was in (before.get("settings") or {}).items():
-        if why := _settings_lost(p, was, _read_or_empty(Path(root) / p)):
-            lines.append(f"{p}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
+    lines += restored
     if was := before.get("protected"):  # recorded before the call, so the call cannot switch the protection off first
         have = _protected_files(root, was["prefixes"])
         lines += [f"{p}: protect_overlay is set, so only a person changes this; restore it and ask the user"
