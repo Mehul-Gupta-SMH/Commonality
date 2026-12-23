@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -1142,6 +1143,70 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("stopped it from running commonality's hooks", msg)
         self.assertIn("ask the user", msg)
+
+    # --- protect_overlay: only a person changes the rules (#17)
+    def protected_repo(self, setting="protect_overlay = true\n"):
+        self.git("init", "-q", "-b", "main")
+        (self.root / "team").mkdir()
+        (self.root / "team" / "no-drop.toml").write_text(
+            'id = "team.no-drop"\napplies_to = ["*.sql"]\nmessage = "no drop"\nforbid = ["drop"]\n')
+        (self.root / "commonality.toml").write_text(setting + 'rules_dir = "team"\n')
+        with redirect_stdout(io.StringIO()):
+            self.run_in(cli.cmd_init)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def write_attempt(self, rel):
+        return self.pre("Write", {"file_path": str(self.root / rel), "content": 'rules_dir = "team"\n'})
+
+    def test_protect_overlay_refuses_edits_to_the_overlay_lock_and_team_rules(self):
+        self.protected_repo()
+        for rel in ("commonality.toml", ".commonality.lock", "team/no-drop.toml", "team/new.toml"):
+            with self.subTest(rel=rel):
+                code, msg = self.write_attempt(rel)  # the overlay write would also drop the setting
+                self.assertEqual(code, 2)
+                self.assertIn("only a person", msg)
+        self.assertEqual(self.pre("Write", {"file_path": str(self.root / "a.sql"), "content": "SELECT 1;"})[0], 0)
+
+    def test_protect_overlay_still_refuses_when_the_lock_is_stale(self):
+        self.protected_repo()
+        (self.root / ".commonality.lock").write_text("stale\n")
+        self.assertIn("only a person", self.write_attempt("commonality.toml")[1])
+
+    def test_without_protect_overlay_the_agent_can_still_edit_the_rules(self):
+        self.protected_repo(setting="")
+        self.assertEqual(self.write_attempt("team/new.toml")[0], 0)
+
+    def test_protect_overlay_flags_a_command_that_changes_the_rules(self):
+        for name, change in (("edit", lambda: (self.root / "commonality.toml").write_text("")),
+                             ("delete", lambda: (self.root / "commonality.toml").unlink()),
+                             ("rename", lambda: (self.root / "team" / "no-drop.toml").rename(self.root / "no-drop.bak")),
+                             ("new team rule", lambda: (self.root / "team" / "z.toml").write_text(
+                                 'id = "data.scd2-dimensions"\napplies_to = ["*.x"]\nmessage = "m"\nforbid = ["z"]\n'))):
+            with self.subTest(change=name):
+                self.tearDown_repo()
+                self.protected_repo()
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                change()
+                code, msg = self.bash("PostToolUse")
+                self.assertEqual(code, 2)
+                self.assertIn("only a person", msg)
+
+    def tearDown_repo(self):
+        for p in self.root.iterdir():
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+
+    def test_protect_overlay_leaves_other_commands_and_a_lock_refresh_alone(self):
+        self.protected_repo()
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        (self.root / "a.sql").write_text("SELECT 1;")
+        (self.root / ".commonality.lock").write_text("rewritten by init\n")
+        self.assertEqual(self.bash("PostToolUse"), (0, ""))
+
+    def test_a_broken_overlay_can_still_be_repaired_with_protection_on(self):
+        self.protected_repo()
+        (self.root / "commonality.toml").write_text("protect_overlay = true\nrules_dir = \n")
+        self.assertEqual(self.write_attempt("commonality.toml")[0], 0)
 
     def test_built_in_refusal_text_does_not_tell_the_agent_to_disable_the_rule(self):
         for r in core.load_rules(self.root):
