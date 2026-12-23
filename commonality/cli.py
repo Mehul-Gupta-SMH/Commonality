@@ -38,31 +38,56 @@ READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "We
 OTHER_MATCHER = "^(?!(" + "|".join(sorted(EDIT_TOOLS | READ_ONLY_TOOLS | {"Bash"})) + ")$)"
 
 
+# Every command `init` has ever written. A hook command that names commonality and is not one of these was rewritten:
+# `true # commonality hook` contains the name and runs nothing.
+KNOWN_CMDS = {HOOK_CMD, OTHER_CMD, HOOK,
+              ('command -v commonality >/dev/null 2>&1 || { echo "commonality is not installed here, so its rules are '
+               'not enforced: install it, or remove its hooks from .claude/settings.json" >&2; exit 2; }; ' + HOOK)}
+
 SETTINGS = ".claude/settings.json"
+LOCAL_SETTINGS = ".claude/settings.local.json"  # git-ignored, so CI never sees it
 REQUIRED_TOOLS = {"Edit", "Write", "MultiEdit", "Bash"}
 
 
-def _settings_problem(text):
-    """None if a settings.json still runs `commonality hook` before and after Edit, Write, MultiEdit and Bash, else why not."""
+def _off_switch(text):
+    """Why a settings file, project or local, turns enforcement off, or None."""
     try:
         settings = json.loads(text)
         if settings.get("disableAllHooks"):
             return "disableAllHooks is set"
+        if (settings.get("env") or {}).get("COMMONALITY_HOOKS") == "warn":
+            return "env sets COMMONALITY_HOOKS=warn"
+    except (ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
+def _commands_problem(text):
+    """None if a settings.json runs commonality's own commands before and after Edit, Write, MultiEdit and Bash, else why not."""
+    try:
+        hooks = json.loads(text).get("hooks", {})
+        if any(HOOK in h.get("command", "") and h["command"] not in KNOWN_CMDS
+               for entries in hooks.values() for e in entries for h in e.get("hooks", [])):
+            return "a commonality hook command was rewritten"
         for event in ("PreToolUse", "PostToolUse"):
             if not any(HOOK in h.get("command", "") and OTHER_HOOK not in h.get("command", "")
                        and REQUIRED_TOOLS <= set(e.get("matcher", "").split("|"))
-                       for e in settings.get("hooks", {}).get(event, []) for h in e.get("hooks", [])):
+                       for e in hooks.get(event, []) for h in e.get("hooks", [])):
                 return f"no {event} hook runs `commonality hook` on Edit, Write, MultiEdit and Bash"
     except (ValueError, AttributeError, TypeError):
         return "it is not a JSON settings file"
     return None
 
 
+def _settings_problem(text):
+    return _off_switch(text) or _commands_problem(text)
+
+
 def _runs_on_every_tool(text):
     """True if a settings.json runs the check around every tool, also a failed one."""
     try:
         hooks = json.loads(text)["hooks"]
-        return all(any(e.get("matcher") in ("*", OTHER_MATCHER) and OTHER_HOOK in h.get("command", "") for e in hooks[event] for h in e["hooks"])
+        return all(any(e.get("matcher") in ("*", OTHER_MATCHER) and h.get("command") == OTHER_CMD for e in hooks[event] for h in e["hooks"])
                    for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"))
     except (ValueError, KeyError, AttributeError, TypeError):
         return False
@@ -70,11 +95,29 @@ def _runs_on_every_tool(text):
 
 def _hooks_lost(was, now):
     """Why the settings.json text `now` stops running hooks that `was` runs, or None."""
-    if _settings_problem(was) is None and (why := _settings_problem(now)):
-        return why
+    if _commands_problem(was) is None:
+        if why := _commands_problem(now):
+            return why
+        if (why := _off_switch(now)) and not _off_switch(was):
+            return why
     if _runs_on_every_tool(was) and not _runs_on_every_tool(now):
         return "the check after every tool call was removed or weakened"
     return None
+
+
+def _read_or_empty(path):
+    try:
+        return Path(path).read_text()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _settings_lost(path, was, now):
+    """Why changing the settings file `path` from `was` to `now` would turn enforcement off, or None."""
+    if path == SETTINGS:
+        return _hooks_lost(was, now)
+    why = _off_switch(now)  # a local file cannot remove the project's hooks, only switch them off
+    return why if why and not _off_switch(was) else None
 
 
 def _protected_prefixes(root):
@@ -224,8 +267,10 @@ def cmd_check(args):
     item = core.load_work_item(root)
     settings, reported = Path(root) / SETTINGS, False
     if settings.exists() and HOOK in settings.read_text() and (why := _settings_problem(settings.read_text())):
-        print(f"{SETTINGS} runs commonality's hooks only in part: {why}. Run `commonality init`.")
+        print(f"{SETTINGS} runs commonality's hooks only in part: {why}. Run `commonality init`, or remove that setting.")
         failed = reported = True
+    if why := _off_switch(_read_or_empty(Path(root) / LOCAL_SETTINGS)):  # a person's own choice, so a notice
+        print(f"notice: {LOCAL_SETTINGS} turns commonality's hooks off here ({why}). If you did not set this, remove it.")
     if base and (was := _git(root, "show", f"{base}:{SETTINGS}")).returncode == 0:
         # the base runs commonality's hooks, so the branch may not stop them (a repo that never installed them is not asked to)
         why = _hooks_lost(was.stdout, settings.read_text() if settings.exists() else "")
@@ -506,8 +551,9 @@ def _command_hook(payload, cwd):
                 old_snap.unlink(missing_ok=True)
         item = item and {k: item[k] for k in ("id", "kind", "scope") if k in item}  # for a command that removes it
         protected = _protected_prefixes(root)
-        snap.write_text(json.dumps({**now, "counts": counts, "item": item, "time": time.time(), "protected": protected and
-                                    {"prefixes": protected, "files": _protected_files(root, protected)}}))
+        settings = {p: _read_or_empty(Path(root) / p) for p in (SETTINGS, LOCAL_SETTINGS)}
+        snap.write_text(json.dumps({**now, "counts": counts, "item": item, "time": time.time(), "settings": settings,
+                                    "protected": protected and {"prefixes": protected, "files": _protected_files(root, protected)}}))
         return 0
     try:
         before = json.loads(snap.read_text())
@@ -525,14 +571,10 @@ def _command_hook(payload, cwd):
     rules = core.load_rules(root)
     kind = item and item["kind"]
     lines = [pr for p in changed if (pr := core.scope_problem(item, p))]
-    if SETTINGS in toprel:  # a command rewrote the settings file: did it keep commonality's hooks?
-        was = _git(top, "show", f"{before['head']}:{toprel[SETTINGS]}") if before["head"] else None
-        try:
-            now_text = (Path(root) / SETTINGS).read_text()
-        except OSError:
-            now_text = ""
-        if was is not None and was.returncode == 0 and (why := _hooks_lost(was.stdout, now_text)):
-            lines.append(f"{SETTINGS}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
+    # compared with what they held before the call, not with git: the local file is ignored and settings.json may be untracked
+    for p, was in (before.get("settings") or {}).items():
+        if why := _settings_lost(p, was, _read_or_empty(Path(root) / p)):
+            lines.append(f"{p}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
     if was := before.get("protected"):  # recorded before the call, so the call cannot switch the protection off first
         have = _protected_files(root, was["prefixes"])
         lines += [f"{p}: protect_overlay is set, so only a person changes this; restore it and ask the user"
@@ -660,15 +702,10 @@ def _hook(payload, other=False):
         rules = core.load_rules(root)
         blocked = []
         for p, text in _proposed(root, payload["tool_name"], payload.get("tool_input", {}), cwd):
-            if p == SETTINGS:
-                try:
-                    problem = _hooks_lost((Path(root) / p).read_text(), text)
-                except OSError:
-                    problem = None
-                if problem:  # the file runs commonality's hooks now and this edit would stop that
-                    print(f"Edit not applied: it would stop {SETTINGS} from running commonality's hooks ({problem}). "
-                          "Stop and ask the user: only a person should remove them.", file=sys.stderr)
-                    return 2
+            if p in (SETTINGS, LOCAL_SETTINGS) and (problem := _settings_lost(p, _read_or_empty(Path(root) / p), text)):
+                print(f"Edit not applied: it would stop {p} from running commonality's hooks ({problem}). "
+                      "Stop and ask the user: only a person should remove them.", file=sys.stderr)
+                return 2
             snap = _edit_snapshot(root, p)
             found = list(core.check_text(rules, p, text, kind))
             try:

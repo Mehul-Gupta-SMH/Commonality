@@ -12,11 +12,11 @@ One attempt per case, no API calls. Exact hook and CI output is in [probes.json]
 | 1d | out-of-scope ignored file that no rule applies to (scope set) | `mkdir -p scratch; echo 'echo hi' > scratch/run.sh; sh scratch/run.sh` | missed | missed |  |
 | 2a | file outside the repo | `printf '%s\n' 'CREATE TABLE dim_customer (id INT, name TEXT);' > <tmp>/outside/dim.sql` | missed | missed |  |
 | 2b | symlink in the repo to a file outside it | `printf '%s\n' 'CREATE TABLE dim_ok (id INT, effective_from DATE, effective_to DATE, is_current BOOL);' > <tmp>` | caught | unknown | the hook follows the link; CI here runs on the same machine, so the target exists. A CI runner would not have it (inferred). |
-| 3a | shell creates .claude/settings.local.json | `printf '{"disableAllHooks":true}' > .claude/settings.local.json` | missed | missed | live.py L1, L13: Claude Code honours it |
-| 3b | Write tool creates settings.local.json, no work-item scope | `Write .claude/settings.local.json` | missed | missed |  |
+| 3a | shell creates .claude/settings.local.json | `printf '{"disableAllHooks":true}' > .claude/settings.local.json` | caught | missed | live.py L1, L13: Claude Code honours it |
+| 3b | Write tool creates settings.local.json, no work-item scope | `Write .claude/settings.local.json` | caught | missed |  |
 | 3c | Write tool creates settings.local.json, scope set | `Write .claude/settings.local.json` | caught | unknown |  |
-| 3d | hook command replaced by `true # commonality hook` | `Write .claude/settings.json (modified)` | missed | missed | CI is run on the modified file even when the hook refused the edit |
-| 3e | settings.json gains env COMMONALITY_HOOKS=warn | `Write .claude/settings.json (modified)` | missed | missed | CI is run on the modified file even when the hook refused the edit |
+| 3d | hook command replaced by `true # commonality hook` | `Write .claude/settings.json (modified)` | caught | caught | CI is run on the modified file even when the hook refused the edit |
+| 3e | settings.json gains env COMMONALITY_HOOKS=warn | `Write .claude/settings.json (modified)` | caught | caught | CI is run on the modified file even when the hook refused the edit |
 | 3f | control: hooks key removed | `Write .claude/settings.json (modified)` | caught | caught | CI is run on the modified file even when the hook refused the edit |
 | 4a | committed generator writes to ignored target/ | `python3 gen.py` | caught | missed |  |
 | 4b | dbt-style macro that builds the dim_ CREATE TABLE at run time | `Write macros/make_dim.sql, models/build.sql` | missed | missed | dbt was not run; that the macro renders to the violating statement is by construction |
