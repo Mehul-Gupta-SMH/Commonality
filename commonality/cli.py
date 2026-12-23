@@ -77,6 +77,35 @@ def _hooks_lost(was, now):
     return None
 
 
+def _protected_prefixes(root):
+    """With `protect_overlay = true` in commonality.toml, the paths only a person changes: the overlay, the lock and the
+    team's rule and skill directories. None when the setting is off or the overlay cannot be read (so a broken overlay
+    can still be repaired, see _config_edit)."""
+    try:
+        overlay = tomllib.loads((Path(root) / core.OVERLAY).read_text())
+    except (OSError, ValueError):
+        return None
+    if overlay.get("protect_overlay") is not True:
+        return None
+    dirs = [os.path.normpath(d).replace(os.sep, "/") for k in ("rules_dir", "skills_dir") if isinstance(d := overlay.get(k), str)]
+    return [core.OVERLAY, core.LOCK, *dirs]
+
+
+def _under(rel, prefixes):
+    return any(rel == p or rel.startswith(p + "/") for p in prefixes)
+
+
+def _protected_files(root, prefixes):
+    """{path: hash} of the protected files, except the lock: `commonality init` rewrites that whenever rules are upgraded."""
+    files = {}
+    for p in prefixes:
+        top = Path(root) / p
+        for f in ([top] if top.is_file() else top.rglob("*") if top.is_dir() else []):
+            if f.is_file() and p != core.LOCK:
+                files[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return files
+
+
 def _violations(root, rules, paths, kind=None):
     for p in paths:
         try:
@@ -467,7 +496,9 @@ def _command_hook(payload, cwd):
         for old_snap in snap.parent.glob("*.json"):  # a denied call never reaches the post-hook
             if old_snap.stat().st_mtime < time.time() - 86400:
                 old_snap.unlink(missing_ok=True)
-        snap.write_text(json.dumps({**now, "counts": counts, "time": time.time()}))
+        protected = _protected_prefixes(root)
+        snap.write_text(json.dumps({**now, "counts": counts, "time": time.time(), "protected": protected and
+                                    {"prefixes": protected, "files": _protected_files(root, protected)}}))
         return 0
     try:
         before = json.loads(snap.read_text())
@@ -493,6 +524,10 @@ def _command_hook(payload, cwd):
             now_text = ""
         if was is not None and was.returncode == 0 and (why := _hooks_lost(was.stdout, now_text)):
             lines.append(f"{SETTINGS}: the command stopped it from running commonality's hooks ({why}); restore it and ask the user")
+    if was := before.get("protected"):  # recorded before the call, so the call cannot switch the protection off first
+        have = _protected_files(root, was["prefixes"])
+        lines += [f"{p}: protect_overlay is set, so only a person changes this; restore it and ask the user"
+                  for p in sorted(set(was["files"]) | set(have)) if was["files"].get(p) != have.get(p)]
     found = list(_violations(root, rules, changed, kind))
     old = set()  # (file, rule id) the file already violated before the command, and not by more findings now
     for p in changed:
@@ -596,6 +631,12 @@ def _hook(payload, other=False):
     if payload.get("tool_name") not in EDIT_TOOLS:
         return 0
     if payload.get("hook_event_name") == "PreToolUse":
+        if prefixes := _protected_prefixes(root):
+            for p in _edited_paths(payload.get("tool_input", {}), root, cwd):
+                if _under(p, prefixes):
+                    print(f"Edit not applied: {core.OVERLAY} sets protect_overlay = true, so only a person changes {p}. "
+                          "Stop and tell the user what you would change and why.", file=sys.stderr)
+                    return 2
         if problem := core.lock_problem(root):
             if _config_edit(payload, root, cwd):
                 return 0  # the overlay and rule files are how the lock gets current; init may need them fixed first
