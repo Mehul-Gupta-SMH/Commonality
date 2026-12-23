@@ -62,6 +62,31 @@ def _off_switch(text):
     return None
 
 
+def _stops_working(hook):
+    """True if a hook's other keys keep its command from blocking: not a command hook, async, conditional, or timed out."""
+    timeout = hook.get("timeout", 600)
+    return (hook.get("type") != "command" or bool(set(hook) - {"type", "command", "timeout", "statusMessage"})
+            or not isinstance(timeout, (int, float)) or timeout < 60)
+
+
+def _path_moved(was, now):
+    """True if `now` sets env.PATH to something `was` did not: the hooks would look for `commonality` somewhere else."""
+    def path(text):
+        try:
+            return (json.loads(text).get("env") or {}).get("PATH")
+        except (ValueError, AttributeError, TypeError):
+            return None
+    return path(now) is not None and path(now) != path(was)
+
+
+def _checks_failed_commands(text):
+    try:
+        return any(h.get("command") in KNOWN_CMDS - {OTHER_CMD} and "Bash" in e.get("matcher", "").split("|")
+                   for e in json.loads(text)["hooks"]["PostToolUseFailure"] for h in e["hooks"])
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return False
+
+
 def _commands_problem(text):
     """None if a settings.json runs commonality's own commands before and after Edit, Write, MultiEdit and Bash, else why not."""
     try:
@@ -69,6 +94,9 @@ def _commands_problem(text):
         if any(HOOK in h.get("command", "") and h["command"] not in KNOWN_CMDS
                for entries in hooks.values() for e in entries for h in e.get("hooks", [])):
             return "a commonality hook command was rewritten"
+        if any(HOOK in h.get("command", "") and _stops_working(h)
+               for entries in hooks.values() for e in entries for h in e.get("hooks", [])):
+            return "a commonality hook was made async, conditional, too short-lived or not a command"
         for event in ("PreToolUse", "PostToolUse"):
             if not any(HOOK in h.get("command", "") and OTHER_HOOK not in h.get("command", "")
                        and REQUIRED_TOOLS <= set(e.get("matcher", "").split("|"))
@@ -100,6 +128,10 @@ def _hooks_lost(was, now):
             return why
         if (why := _off_switch(now)) and not _off_switch(was):
             return why
+        if _path_moved(was, now):
+            return "env changes PATH"
+        if _checks_failed_commands(was) and not _checks_failed_commands(now):
+            return "the check after a failed command was removed"
     if _runs_on_every_tool(was) and not _runs_on_every_tool(now):
         return "the check after every tool call was removed or weakened"
     return None
@@ -117,7 +149,9 @@ def _settings_lost(path, was, now):
     if path == SETTINGS:
         return _hooks_lost(was, now)
     why = _off_switch(now)  # a local file cannot remove the project's hooks, only switch them off
-    return why if why and not _off_switch(was) else None
+    if why and not _off_switch(was):
+        return why
+    return "env changes PATH" if _path_moved(was, now) else None
 
 
 def _read_if_there(path):

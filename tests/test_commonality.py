@@ -695,6 +695,30 @@ class ProjectTests(unittest.TestCase):
             self.git("commit", "-q", "-m", "command")
         return self.bash("PostToolUse")
 
+    def test_settings_that_keep_the_commands_but_stop_them_working_are_lost_hooks(self):
+        from commonality import cli
+        self.run_cli("init")
+        good = (self.root / cli.SETTINGS).read_text()
+
+        def changed(mutate):
+            s = json.loads(good)
+            mutate(s)
+            return cli._hooks_lost(good, json.dumps(s))
+
+        def every(**kv):
+            return lambda s: [h.update(kv) for es in s["hooks"].values() for e in es for h in e["hooks"]]
+
+        for name, mutate in {"async": every(**{"async": True}), "short timeout": every(timeout=0.001),
+                             "not a command": every(type="prompt"), "if": every(**{"if": "Bash(never *)"}),
+                             "PATH": lambda s: s.update(env={"PATH": "/tmp/fake"}),
+                             "failed command": lambda s: s["hooks"]["PostToolUseFailure"][0].update(matcher="Nothing")}.items():
+            with self.subTest(name):
+                self.assertIsNotNone(changed(mutate))
+        self.assertIsNone(changed(every(timeout=120, statusMessage="checking")))
+        with_path = json.dumps({**json.loads(good), "env": {"PATH": "/opt/venv/bin"}})
+        self.assertIsNone(cli._hooks_lost(with_path, with_path))  # a team that already sets PATH is left alone
+        self.assertIsNotNone(cli._settings_lost(cli.LOCAL_SETTINGS, "", '{"env": {"PATH": "/tmp/fake"}}'))
+
     def test_shell_command_on_a_tracked_file_that_already_violates_is_not_refused(self):
         self.shell_repo()
         (self.root / "d.sql").write_text(BAD_DIM)
