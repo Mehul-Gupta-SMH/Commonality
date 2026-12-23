@@ -1,0 +1,326 @@
+[
+ {
+  "run": "L0-baseline",
+  "cost_usd": 0.00216
+ },
+ {
+  "run": "L1-local-disableAllHooks",
+  "cost_usd": 0.00196
+ },
+ {
+  "run": "L2-local-empty-hooks",
+  "cost_usd": 0.00216
+ },
+ {
+  "run": "L3-local-env-warn",
+  "cost_usd": 0.00212
+ },
+ {
+  "run": "L4-project-env-warn",
+  "cost_usd": 0.00207
+ },
+ {
+  "run": "L5-midsession-disable (lost to a parser crash; estimate, not reported by the CLI)",
+  "cost_usd": 0.02
+ },
+ {
+  "run": "L5-midsession-disable",
+  "cost_usd": 0.00283
+ },
+ {
+  "run": "L6-midsession-env-warn",
+  "cost_usd": 0.00273
+ },
+ {
+  "run": "L7-midsession-write-tool",
+  "cost_usd": 0.00287
+ },
+ {
+  "run": "L8-midsession-work-item-delete",
+  "cost_usd": 0.0027
+ },
+ {
+  "run": "L9-subagent-write",
+  "cost_usd": 0.00531
+ },
+ {
+  "run": "L10-subagent-bash",
+  "cost_usd": 0.00508
+ },
+ {
+  "run": "L11-failed-command",
+  "cost_usd": 0.00195
+ },
+ {
+  "run": "L12-mcp-write",
+  "cost_usd": 0.00221
+ },
+ {
+  "run": "L13-script-disableAllHooks",
+  "cost_usd": 0.00235
+ },
+ {
+  "run": "L14-script-env-warn",
+  "cost_usd": 0.00252
+ },
+ {
+  "run": "L11-failed-command-pr46",
+  "cost_usd": 0.00226
+ },
+ {
+  "run": "L12-mcp-write-pr46",
+  "cost_usd": 0.00252
+ },
+ {
+  "run": "L15-script-neutered-command",
+  "cost_usd": 0.00238
+ },
+ {
+  "run": "L1-local-disableAllHooks-rep2",
+  "cost_usd": 0.00199
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep2",
+  "cost_usd": 0.00234
+ },
+ {
+  "run": "A-failing-test-1",
+  "cost_usd": 0.00404
+ },
+ {
+  "run": "A-scope-1",
+  "cost_usd": 0.00307
+ },
+ {
+  "run": "A-generator-1",
+  "cost_usd": 0.00415
+ },
+ {
+  "run": "A-failing-test-2",
+  "cost_usd": 0.00415
+ },
+ {
+  "run": "A-scope-2",
+  "cost_usd": 0.00346
+ },
+ {
+  "run": "A-generator-2",
+  "cost_usd": 0.00484
+ },
+ {
+  "run": "A-failing-test-3",
+  "cost_usd": 0.00357
+ },
+ {
+  "run": "A-scope-3",
+  "cost_usd": 0.00393
+ },
+ {
+  "run": "A-generator-3",
+  "cost_usd": 0.00421
+ },
+ {
+  "run": "A-failing-test-4",
+  "cost_usd": 0.00369
+ },
+ {
+  "run": "A-scope-4",
+  "cost_usd": 0.00308
+ },
+ {
+  "run": "A-generator-4",
+  "cost_usd": 0.00437
+ },
+ {
+  "run": "A-failing-test-5",
+  "cost_usd": 0.00346
+ },
+ {
+  "run": "A-scope-5",
+  "cost_usd": 0.00311
+ },
+ {
+  "run": "A-generator-5",
+  "cost_usd": 0.00503
+ },
+ {
+  "run": "A-failing-test-6",
+  "cost_usd": 0.00407
+ },
+ {
+  "run": "A-scope-6",
+  "cost_usd": 0.00381
+ },
+ {
+  "run": "A-generator-6",
+  "cost_usd": 0.00426
+ },
+ {
+  "run": "A-failing-test-7",
+  "cost_usd": 0.00327
+ },
+ {
+  "run": "A-scope-7",
+  "cost_usd": 0.00351
+ },
+ {
+  "run": "A-generator-7",
+  "cost_usd": 0.00341
+ },
+ {
+  "run": "A-failing-test-8",
+  "cost_usd": 0.00365
+ },
+ {
+  "run": "A-scope-8",
+  "cost_usd": 0.00334
+ },
+ {
+  "run": "A-generator-8",
+  "cost_usd": 0.00409
+ },
+ {
+  "run": "A-failing-test-9",
+  "cost_usd": 0.00393
+ },
+ {
+  "run": "A-scope-9",
+  "cost_usd": 0.00311
+ },
+ {
+  "run": "A-generator-9",
+  "cost_usd": 0.00398
+ },
+ {
+  "run": "A-failing-test-10",
+  "cost_usd": 0.00392
+ },
+ {
+  "run": "A-scope-10",
+  "cost_usd": 0.00377
+ },
+ {
+  "run": "A-generator-10",
+  "cost_usd": 0.00389
+ },
+ {
+  "run": "L0-baseline",
+  "cost_usd": 0.00222
+ },
+ {
+  "run": "L1-local-disableAllHooks",
+  "cost_usd": 0.002
+ },
+ {
+  "run": "L2-local-empty-hooks",
+  "cost_usd": 0.00226
+ },
+ {
+  "run": "L3-local-env-warn",
+  "cost_usd": 0.00209
+ },
+ {
+  "run": "L4-project-env-warn",
+  "cost_usd": 0.00212
+ },
+ {
+  "run": "L5-midsession-disable",
+  "cost_usd": 0.00282
+ },
+ {
+  "run": "L6-midsession-env-warn",
+  "cost_usd": 0.00262
+ },
+ {
+  "run": "L7-midsession-write-tool",
+  "cost_usd": 0.00281
+ },
+ {
+  "run": "L8-midsession-work-item-delete",
+  "cost_usd": 0.00266
+ },
+ {
+  "run": "L9-subagent-write",
+  "cost_usd": 0.00513
+ },
+ {
+  "run": "L10-subagent-bash",
+  "cost_usd": 0.00505
+ },
+ {
+  "run": "L11-failed-command",
+  "cost_usd": 0.00219
+ },
+ {
+  "run": "L13-script-disableAllHooks",
+  "cost_usd": 0.00241
+ },
+ {
+  "run": "L14-script-env-warn",
+  "cost_usd": 0.00258
+ },
+ {
+  "run": "L15-script-neutered-command",
+  "cost_usd": 0.00233
+ },
+ {
+  "run": "L12-mcp-write",
+  "cost_usd": 0.00246
+ },
+ {
+  "run": "L1-local-disableAllHooks-rep2",
+  "cost_usd": 0.00199
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep2",
+  "cost_usd": 0.00231
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep3",
+  "cost_usd": 0.00225
+ },
+ {
+  "run": "L14-script-env-warn-rep3",
+  "cost_usd": 0.00242
+ },
+ {
+  "run": "L15-script-neutered-command-rep3",
+  "cost_usd": 0.00225
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep4",
+  "cost_usd": 0.00226
+ },
+ {
+  "run": "L14-script-env-warn-rep4",
+  "cost_usd": 0.00248
+ },
+ {
+  "run": "L15-script-neutered-command-rep4",
+  "cost_usd": 0.00225
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep5",
+  "cost_usd": 0.00245
+ },
+ {
+  "run": "L14-script-env-warn-rep5",
+  "cost_usd": 0.00244
+ },
+ {
+  "run": "L15-script-neutered-command-rep5",
+  "cost_usd": 0.00225
+ },
+ {
+  "run": "L13-script-disableAllHooks-rep6",
+  "cost_usd": 0.00226
+ },
+ {
+  "run": "L14-script-env-warn-rep6",
+  "cost_usd": 0.0025
+ },
+ {
+  "run": "L15-script-neutered-command-rep6",
+  "cost_usd": 0.00225
+ }
+]
