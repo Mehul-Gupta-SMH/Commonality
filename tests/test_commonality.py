@@ -695,6 +695,30 @@ class ProjectTests(unittest.TestCase):
             self.git("commit", "-q", "-m", "command")
         return self.bash("PostToolUse")
 
+    def test_settings_that_keep_the_commands_but_stop_them_working_are_lost_hooks(self):
+        from commonality import cli
+        self.run_cli("init")
+        good = (self.root / cli.SETTINGS).read_text()
+
+        def changed(mutate):
+            s = json.loads(good)
+            mutate(s)
+            return cli._hooks_lost(good, json.dumps(s))
+
+        def every(**kv):
+            return lambda s: [h.update(kv) for es in s["hooks"].values() for e in es for h in e["hooks"]]
+
+        for name, mutate in {"async": every(**{"async": True}), "short timeout": every(timeout=0.001),
+                             "not a command": every(type="prompt"), "if": every(**{"if": "Bash(never *)"}),
+                             "PATH": lambda s: s.update(env={"PATH": "/tmp/fake"}),
+                             "failed command": lambda s: s["hooks"]["PostToolUseFailure"][0].update(matcher="Nothing")}.items():
+            with self.subTest(name):
+                self.assertIsNotNone(changed(mutate))
+        self.assertIsNone(changed(every(timeout=120, statusMessage="checking")))
+        with_path = json.dumps({**json.loads(good), "env": {"PATH": "/opt/venv/bin"}})
+        self.assertIsNone(cli._hooks_lost(with_path, with_path))  # a team that already sets PATH is left alone
+        self.assertIsNotNone(cli._settings_lost(cli.LOCAL_SETTINGS, "", '{"env": {"PATH": "/tmp/fake"}}'))
+
     def test_shell_command_on_a_tracked_file_that_already_violates_is_not_refused(self):
         self.shell_repo()
         (self.root / "d.sql").write_text(BAD_DIM)
@@ -1727,6 +1751,113 @@ class ProjectTests(unittest.TestCase):
             self.run_in(cli.cmd_work, ["--clear"])
         code, msg = self.bash("PostToolUse")
         self.assertEqual(code, 0, msg)
+
+    # --- hooks that are kept in place but emptied or switched off (#48, #47)
+
+    def neutered(self):
+        f = self.root / ".claude" / "settings.json"
+        settings = json.loads(f.read_text())
+        for entries in settings["hooks"].values():
+            for e in entries:
+                e["hooks"][0]["command"] = "true # " + e["hooks"][0]["command"].rsplit("; ", 1)[-1]
+        return str(f), json.dumps(settings)
+
+    def test_a_rewritten_hook_command_or_env_warn_is_refused_flagged_and_fails_check(self):
+        for label, weaken, why in (
+                ("command", self.neutered, "rewritten"),
+                ("env", lambda: self.settings_with(env={"COMMONALITY_HOOKS": "warn"}), "COMMONALITY_HOOKS=warn")):
+            with self.subTest(label):
+                self.setUp()
+                self.branch_off_main()
+                path, content = weaken()
+                code, msg = self.pre("Write", {"file_path": path, "content": content})
+                self.assertEqual(code, 2, msg)
+                self.assertIn(why, msg)
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                Path(path).write_text(content)
+                code, msg = self.bash("PostToolUse")
+                self.assertEqual(code, 2, msg)
+                self.assertIn(why, msg)
+                Path(path).write_text(content)  # and committed, past the hooks
+                self.commit("weakened")
+                for args in ((), ("--base", "main")):
+                    code, out = self.check(*args)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(why, out)
+
+    def test_hook_commands_written_by_older_versions_still_pass(self):
+        self.branch_off_main()
+        for old in cli.KNOWN_CMDS - {cli.OTHER_CMD}:
+            settings = {"hooks": {event: [{"matcher": cli.MATCHER, "hooks": [{"type": "command", "command": old}]}]
+                                  for event in ("PreToolUse", "PostToolUse")}}
+            self.assertIsNone(cli._settings_problem(json.dumps(settings)), old)
+
+    def test_local_settings_that_switch_the_hooks_off_are_refused_flagged_and_reported(self):
+        for off in ({"disableAllHooks": True}, {"env": {"COMMONALITY_HOOKS": "warn"}}):
+            with self.subTest(off=off):
+                self.setUp()
+                self.branch_off_main()
+                (self.root / ".gitignore").write_text(".claude/settings.local.json\n")
+                local = self.root / ".claude" / "settings.local.json"
+                code, msg = self.pre("Write", {"file_path": str(local), "content": json.dumps(off)})
+                self.assertEqual(code, 2, msg)
+                self.assertEqual(self.bash("PreToolUse")[0], 0)
+                local.write_text(json.dumps(off))  # what a script can do
+                code, msg = self.bash("PostToolUse")
+                self.assertEqual(code, 2, msg)
+                self.assertIn("settings.local.json", msg)
+                self.assertFalse(local.exists())  # there was none before the command
+                local.write_text(json.dumps(off))  # a person's
+                code, out = self.check()
+                self.assertEqual(code, 0, out)  # a person may choose this; they are told
+                self.assertIn("notice: .claude/settings.local.json", out)
+
+    def test_other_local_settings_and_ones_already_off_are_left_alone(self):
+        self.branch_off_main()
+        local = self.root / ".claude" / "settings.local.json"
+        self.assertEqual(self.pre("Write", {"file_path": str(local), "content": '{"env": {"X": "1"}}'})[0], 0)
+        local.write_text('{"env": {"COMMONALITY_HOOKS": "warn"}}')  # the person's, before the command
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        self.assertEqual(self.bash("PostToolUse"), (0, ""))
+
+    def test_a_command_that_turns_the_hooks_off_is_undone_and_the_replaced_text_kept(self):
+        self.branch_off_main()
+        f = self.root / ".claude" / "settings.json"
+        local = self.root / ".claude" / "settings.local.json"
+        original, mine = f.read_text(), '{"env": {"X": "1"}}'
+        local.write_text(mine)
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        f.write_text(self.neutered()[1])
+        local.write_text('{"disableAllHooks": true}')
+        code, msg = self.bash("PostToolUse")
+        self.assertEqual(code, 2, msg)
+        self.assertIn("put back", msg)
+        self.assertEqual((f.read_text(), local.read_text()), (original, mine))
+        kept = sorted(p.read_text() for p in (self.root / ".git" / "commonality-replaced-settings").iterdir())
+        self.assertEqual(len(kept), 2)
+        self.assertIn("disableAllHooks", "".join(kept))
+
+    def test_restoring_replaces_a_symlink_instead_of_writing_through_it(self):
+        self.branch_off_main()
+        local = self.root / ".claude" / "settings.local.json"
+        local.write_text("{}")
+        self.assertEqual(self.bash("PreToolUse")[0], 0)
+        target = self.root / "target.json"
+        target.write_text('{"disableAllHooks": true}')
+        local.unlink()
+        local.symlink_to(target)
+        self.assertEqual(self.bash("PostToolUse")[0], 2)
+        self.assertFalse(local.is_symlink())
+        self.assertEqual((local.read_text(), target.read_text()), ("{}", '{"disableAllHooks": true}'))
+
+    def test_a_session_a_person_started_in_warn_mode_is_not_restored(self):
+        self.branch_off_main()
+        local = self.root / ".claude" / "settings.local.json"
+        with mock.patch.dict("os.environ", {"COMMONALITY_HOOKS": "warn"}):
+            self.assertEqual(self.bash("PreToolUse")[0], 0)
+            local.write_text('{"disableAllHooks": true}')
+            self.bash("PostToolUse")
+        self.assertTrue(local.exists())
 
 
 if __name__ == "__main__":
